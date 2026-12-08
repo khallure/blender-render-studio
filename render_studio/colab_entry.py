@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
 import time
 import zipfile
 from dataclasses import replace
@@ -11,6 +12,7 @@ from typing import Any, Dict, List, Optional
 from .config import GuardConfig, JobSpec, TargetSpec, parse_frame_range, parse_queue_text, parse_target, sanitize_label
 from .engine import CancelledByUser, run_queue
 from .environment import detect_gpu, is_colab
+from .notifier import NotifierConfig, RemoteNotifier
 from .storage import ensure_colab_backup_folder, make_colab_drive_service
 
 
@@ -58,6 +60,15 @@ def _zip_folder_or_videos(local_dir: str, zip_path: str, include_frames: bool) -
     return zip_path
 
 
+def _colab_secret(name: str) -> str:
+    try:
+        from google.colab import userdata
+
+        return str(userdata.get(name) or "").strip()
+    except Exception:
+        return ""
+
+
 def run_from_colab_form(
     input_blend: str = "",
     output_folder: str = "",
@@ -67,6 +78,14 @@ def run_from_colab_form(
     camera_mode: str = "auto",
     frame_range: str = "",
     safety_guard: bool = True,
+    max_crash_retries: int = 2,
+    on_job_error: str = "skip",
+    resolution_scale: int = 100,
+    custom_samples: int = 0,
+    scene_name: str = "",
+    telegram_bot_token: str = "",
+    telegram_chat_id: str = "",
+    discord_webhook_url: str = "",
     auto_disconnect_when_done: bool = True,
     backup_to_drive_if_local_download: bool = True,
     zip_frames_for_download: bool = False,
@@ -85,7 +104,15 @@ def run_from_colab_form(
     if gpu.get("warning"):
         print(f"PERINGATAN_GPU: {gpu['warning']}", flush=True)
 
-    guard = GuardConfig(enabled=bool(safety_guard))
+    guard = GuardConfig(
+        enabled=bool(safety_guard),
+        max_crash_retries=max(0, int(max_crash_retries)),
+        on_job_error=on_job_error or "skip",
+    )
+    res_ov = int(resolution_scale) if resolution_scale not in (None, 0, 100) else None
+    samp_ov = int(custom_samples) if custom_samples and int(custom_samples) > 0 else None
+    sc_name = (scene_name or "").strip()
+
     if (multi_job_queue or "").strip():
         jobs = parse_queue_text(
             multi_job_queue,
@@ -95,6 +122,9 @@ def run_from_colab_form(
             guard=guard,
             backup_to_drive_if_local_download=backup_to_drive_if_local_download,
             zip_frames_for_download=zip_frames_for_download,
+            resolution_scale=res_ov,
+            custom_samples=samp_ov,
+            scene_name=sc_name,
         )
     else:
         if not (input_blend or "").strip() or not (output_folder or "").strip():
@@ -120,6 +150,9 @@ def run_from_colab_form(
                 guard=guard,
                 backup_to_drive_if_local_download=backup_to_drive_if_local_download,
                 zip_frames_for_download=zip_frames_for_download,
+                resolution_scale=res_ov,
+                custom_samples=samp_ov,
+                scene_name=sc_name,
             )
         ]
 
@@ -179,8 +212,57 @@ def run_from_colab_form(
     was_interrupted = False
     has_unbacked_local_download = any(b_id is None for _, _, b_id in download_jobs)
 
+    cancel_ev = threading.Event()
+    pause_ev = threading.Event()
+    preview_file = "/content/latest_preview.png"
+    live_stat: Dict[str, Any] = {"job": "", "done": 0, "total": 0, "eta": 0.0, "preview": ""}
+
+    def _on_ev(ev: Dict[str, Any]) -> None:
+        k = ev.get("type", "")
+        if k == "start":
+            live_stat["job"] = f"{ev.get('job_tag', '')} {ev.get('job_label', '')}".strip()
+        elif k == "unit_start":
+            live_stat["done"] = ev.get("existing", 0)
+            live_stat["total"] = ev.get("total", 0)
+        elif k == "progress":
+            live_stat["done"] = ev.get("done", live_stat["done"])
+            live_stat["total"] = ev.get("total", live_stat["total"])
+            live_stat["eta"] = ev.get("eta_min", 0.0)
+        if ev.get("preview_path"):
+            live_stat["preview"] = str(ev["preview_path"])
+
+    tg_tok = (telegram_bot_token or "").strip() or os.environ.get("BRS_TELEGRAM_TOKEN", "") or _colab_secret("BRS_TELEGRAM_TOKEN")
+    tg_cid = (telegram_chat_id or "").strip() or os.environ.get("BRS_TELEGRAM_CHAT_ID", "") or _colab_secret("BRS_TELEGRAM_CHAT_ID")
+    dc_hook = (discord_webhook_url or "").strip() or os.environ.get("BRS_DISCORD_WEBHOOK", "") or _colab_secret("BRS_DISCORD_WEBHOOK")
+    n_cfg = NotifierConfig(telegram_token=tg_tok, telegram_chat_id=tg_cid, discord_webhook=dc_hook)
+    notifier = RemoteNotifier(
+        n_cfg,
+        status_provider=lambda: (
+            f"🖥️ Colab GPU: {gpu['gpu_name']}\n"
+            f"📦 Job: {live_stat['job'] or '-'} | State: {'PAUSED' if pause_ev.is_set() else 'RUNNING'}\n"
+            f"🎞️ Progress: {live_stat['done']}/{live_stat['total']} frame | ETA {live_stat['eta']:.1f} menit"
+        ),
+        preview_provider=lambda: live_stat["preview"] if (live_stat["preview"] and os.path.isfile(live_stat["preview"])) else preview_file,
+        on_pause=pause_ev.set,
+        on_resume=pause_ev.clear,
+        on_stop=cancel_ev.set,
+    )
+    if n_cfg.telegram_enabled():
+        notifier.start_bot_polling()
+
     try:
-        results = run_queue(prepared_jobs, backend="colab", work_dir="/content", colab_svc=svc)
+        results = run_queue(
+            prepared_jobs,
+            backend="colab",
+            work_dir="/content",
+            cancel_event=cancel_ev,
+            pause_event=pause_ev,
+            event_cb=_on_ev,
+            colab_svc=svc,
+            notifier=notifier,
+            preview_out_path=preview_file,
+            on_job_error=on_job_error or "skip",
+        )
 
         for dj, local_dir, backup_id in download_jobs:
             if backup_id and svc is not None:
@@ -204,8 +286,10 @@ def run_from_colab_form(
             shutil.rmtree(local_dir, ignore_errors=True)
     except (KeyboardInterrupt, CancelledByUser):
         was_interrupted = True
+        notifier.send_message("⏹️ Render di Colab dihentikan.")
         raise
     finally:
+        notifier.stop_bot_polling()
         if auto_disconnect_when_done and not was_interrupted:
             if has_unbacked_local_download:
                 print(

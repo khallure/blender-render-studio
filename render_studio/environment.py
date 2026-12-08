@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import glob
 import gzip
 import importlib.util
@@ -290,11 +291,10 @@ def resolve_colab_blender(maj: int, mn: int, gpu_info: Dict[str, Any], cache_roo
     bdir = os.path.join(cache_root, f"blender_{tmaj}_{tmn}")
     bbin = os.path.join(bdir, "blender")
     marker = os.path.join(bdir, ".url")
-    already = (
-        os.path.isfile(bbin)
-        and os.path.isfile(marker)
-        and open(marker, "r", encoding="utf-8").read().strip() == dl_url
-    )
+    already = False
+    if os.path.isfile(bbin) and os.path.isfile(marker):
+        with open(marker, "r", encoding="utf-8") as fh:
+            already = fh.read().strip() == dl_url
     if not already:
         tar_p = os.path.join(cache_root, f"blender_{tmaj}_{tmn}.tar.xz")
         subprocess.run(["wget", "-q", "--tries=5", "--retry-connrefused", "-O", tar_p, dl_url], check=True)
@@ -358,3 +358,153 @@ def run_doctor(credentials_dir: Optional[str] = None) -> Dict[str, Any]:
         "credentials_dir": cred_dir,
         "notes": notes,
     }
+
+
+def _get_system_ram_gb() -> Tuple[Optional[float], Optional[float]]:
+    sys_name = platform.system()
+    try:
+        if sys_name == "Windows":
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):  # type: ignore[attr-defined]
+                total_gb = round(stat.ullTotalPhys / (1024**3), 2)
+                used_gb = round((stat.ullTotalPhys - stat.ullAvailPhys) / (1024**3), 2)
+                return used_gb, total_gb
+        elif sys_name == "Linux" and os.path.isfile("/proc/meminfo"):
+            info: Dict[str, int] = {}
+            with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        nums = re.findall(r"\d+", v)
+                        if nums:
+                            info[k.strip()] = int(nums[0])
+            tot_kb = info.get("MemTotal", 0)
+            avail_kb = info.get("MemAvailable", info.get("MemFree", 0))
+            if tot_kb > 0:
+                return round((tot_kb - avail_kb) / (1024**2), 2), round(tot_kb / (1024**2), 2)
+    except Exception:
+        pass
+    return None, None
+
+
+def get_live_hardware_stats() -> Dict[str, Any]:
+    """Read live GPU %, VRAM, temp and system RAM safely with zero third-party deps."""
+    ram_used_gb, ram_total_gb = _get_system_ram_gb()
+    out: Dict[str, Any] = {
+        "has_gpu": False,
+        "gpu_name": "NONE",
+        "gpu_util_pct": None,
+        "vram_used_mib": None,
+        "vram_total_mib": None,
+        "gpu_temp_c": None,
+        "ram_used_gb": ram_used_gb,
+        "ram_total_gb": ram_total_gb,
+    }
+    exe = shutil.which("nvidia-smi")
+    if not exe and platform.system() == "Windows":
+        cand = r"C:\Windows\System32\nvidia-smi.exe"
+        if os.path.isfile(cand):
+            exe = cand
+    if not exe:
+        return out
+
+    try:
+        res = subprocess.run(
+            [
+                exe,
+                "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=6,
+        )
+        raw = (res.stdout or "").strip()
+        if res.returncode == 0 and raw:
+            parts = [p.strip() for p in raw.splitlines()[0].split(",")]
+            out["has_gpu"] = True
+            out["gpu_name"] = parts[0] if len(parts) > 0 else "NVIDIA GPU"
+
+            def _num(idx: int) -> Optional[float]:
+                if idx >= len(parts):
+                    return None
+                try:
+                    return float(parts[idx])
+                except Exception:
+                    return None
+
+            out["gpu_util_pct"] = _num(1)
+            out["vram_used_mib"] = _num(2)
+            out["vram_total_mib"] = _num(3)
+            out["gpu_temp_c"] = _num(4)
+    except Exception:
+        pass
+    return out
+
+
+def scan_blend_folder(folder_path: str, recursive: bool = False) -> List[str]:
+    """Return sorted .blend files inside a folder (excluding .blend1/.blend2 backups)."""
+    root = os.path.abspath(os.path.expanduser(folder_path))
+    if not os.path.isdir(root):
+        raise FileNotFoundError(f"Folder tidak ditemukan: {root}")
+    found: List[str] = []
+    if recursive:
+        for rdir, _, files in os.walk(root):
+            for fn in files:
+                if fn.lower().endswith(".blend"):
+                    found.append(os.path.join(rdir, fn))
+    else:
+        for entry in os.scandir(root):
+            if entry.is_file() and entry.name.lower().endswith(".blend"):
+                found.append(entry.path)
+    return sorted(found, key=lambda p: p.lower())
+
+
+def execute_post_render_action(action: str, dry_run: bool = False) -> str:
+    """Execute or return OS post-render command ('none', 'sleep', 'hibernate', 'shutdown')."""
+    act = (action or "none").strip().lower()
+    if act not in ("none", "sleep", "hibernate", "shutdown"):
+        raise ValueError(f"Post-render action tidak dikenal: {action!r}")
+    if act == "none":
+        return ""
+
+    sys_name = platform.system()
+    cmd: List[str]
+    if sys_name == "Windows":
+        if act == "shutdown":
+            cmd = ["shutdown", "/s", "/t", "60"]
+        elif act == "hibernate":
+            cmd = ["shutdown", "/h"]
+        else:
+            cmd = ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"]
+    elif sys_name == "Darwin":
+        if act == "shutdown":
+            cmd = ["osascript", "-e", 'tell app "System Events" to shut down']
+        else:
+            cmd = ["pmset", "sleepnow"]
+    else:
+        if act == "shutdown":
+            cmd = ["systemctl", "poweroff"]
+        elif act == "hibernate":
+            cmd = ["systemctl", "hibernate"]
+        else:
+            cmd = ["systemctl", "suspend"]
+
+    cmd_str = " ".join(cmd)
+    if not dry_run:
+        subprocess.Popen(cmd)
+    return cmd_str

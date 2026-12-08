@@ -2,8 +2,16 @@ import json
 import os
 import bpy
 
-s = bpy.context.scene
-vl = bpy.context.view_layer
+target_scene = os.environ.get("RENDER_STUDIO_SCENE_NAME", "").strip()
+if target_scene:
+    if target_scene not in bpy.data.scenes:
+        raise RuntimeError(
+            f"Scene '{target_scene}' tidak ditemukan. Pilihan yang ada: {[sc.name for sc in bpy.data.scenes]}"
+        )
+    s = bpy.data.scenes[target_scene]
+else:
+    s = bpy.context.scene
+vl = s.view_layers[0] if len(s.view_layers) > 0 else bpy.context.view_layer
 
 
 def is_obj_visible_render(obj):
@@ -11,7 +19,7 @@ def is_obj_visible_render(obj):
 
 
 cameras = []
-for obj in bpy.data.objects:
+for obj in s.objects:
     if obj.type == "CAMERA":
         cameras.append(
             {
@@ -88,6 +96,7 @@ missing_libs = [
 audit = {
     "blender_running_version": bpy.app.version_string,
     "scene_name": s.name,
+    "available_scenes": [sc.name for sc in bpy.data.scenes],
     "render_engine": s.render.engine,
     "resolution_x": int(s.render.resolution_x),
     "resolution_y": int(s.render.resolution_y),

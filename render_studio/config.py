@@ -67,6 +67,8 @@ PRESETS: Dict[str, Dict[str, object]] = {
 }
 
 VALID_CAMERA_MODES = ("auto", "active_only", "all_cameras")
+VALID_ERROR_POLICIES = ("skip", "stop")
+VALID_POST_ACTIONS = ("none", "sleep", "hibernate", "shutdown")
 VALID_TARGET_KINDS = (
     "local",
     "gdrive_file",
@@ -103,6 +105,12 @@ class GuardConfig:
     max_consec_slow_count: int = 3
     first_frame_watchdog_sec: int = 720
     frame_watchdog_sec: int = 300
+    max_crash_retries: int = 2
+    on_job_error: str = "skip"
+
+    def __post_init__(self) -> None:
+        if self.on_job_error not in VALID_ERROR_POLICIES:
+            raise ValueError(f"on_job_error harus salah satu dari {VALID_ERROR_POLICIES}, bukan {self.on_job_error!r}")
 
 
 @dataclass
@@ -119,6 +127,16 @@ class JobSpec:
     allow_cpu: bool = False
     backup_to_drive_if_local_download: bool = True
     zip_frames_for_download: bool = False
+    enabled: bool = True
+    resolution_scale: Optional[int] = None
+    custom_samples: Optional[int] = None
+    scene_name: str = ""
+
+    def __post_init__(self) -> None:
+        if self.resolution_scale is not None and not (10 <= int(self.resolution_scale) <= 200):
+            raise ValueError(f"resolution_scale harus 10..200, bukan {self.resolution_scale!r}")
+        if self.custom_samples is not None and int(self.custom_samples) <= 0:
+            raise ValueError(f"custom_samples harus > 0, bukan {self.custom_samples!r}")
 
 
 def sanitize_label(name: str, fallback: str = "RenderJob") -> str:
@@ -222,6 +240,9 @@ def parse_queue_text(
     allow_cpu: bool = False,
     backup_to_drive_if_local_download: bool = True,
     zip_frames_for_download: bool = False,
+    resolution_scale: Optional[int] = None,
+    custom_samples: Optional[int] = None,
+    scene_name: str = "",
 ) -> List[JobSpec]:
     """Parse multiline or semicolon-separated render jobs into JobSpecs.
 
@@ -282,6 +303,72 @@ def parse_queue_text(
                 allow_cpu=allow_cpu,
                 backup_to_drive_if_local_download=backup_to_drive_if_local_download,
                 zip_frames_for_download=zip_frames_for_download,
+                enabled=True,
+                resolution_scale=resolution_scale,
+                custom_samples=custom_samples,
+                scene_name=scene_name,
             )
         )
     return jobs
+
+
+def job_to_dict(job: JobSpec) -> Dict[str, object]:
+    """Serialize JobSpec into a JSON-friendly dictionary."""
+    frames_str = ""
+    if job.frame_start is not None and job.frame_end is not None:
+        frames_str = str(job.frame_start) if job.frame_start == job.frame_end else f"{job.frame_start}..{job.frame_end}"
+    return {
+        "tag": job.tag,
+        "label": job.label,
+        "input": job.input_spec.raw or job.input_spec.value,
+        "output": job.output_spec.raw or job.output_spec.value,
+        "preset": job.preset,
+        "camera_mode": job.camera_mode,
+        "frames": frames_str,
+        "enabled": bool(job.enabled),
+        "allow_cpu": bool(job.allow_cpu),
+        "resolution_scale": job.resolution_scale,
+        "custom_samples": job.custom_samples,
+        "scene_name": job.scene_name,
+        "guard_enabled": bool(job.guard.enabled),
+        "max_crash_retries": int(job.guard.max_crash_retries),
+        "on_job_error": job.guard.on_job_error,
+        "backup_to_drive_if_local_download": bool(job.backup_to_drive_if_local_download),
+        "zip_frames_for_download": bool(job.zip_frames_for_download),
+    }
+
+
+def job_from_dict(data: Dict[str, object], index: int = 1) -> JobSpec:
+    """Deserialize dictionary back into JobSpec safely."""
+    in_spec = parse_target(str(data["input"]), role="input")
+    out_spec = parse_target(str(data["output"]), role="output")
+    f_start, f_end = parse_frame_range(str(data.get("frames") or ""))
+    raw_lbl = str(data.get("label") or "").strip()
+    lbl = sanitize_label(raw_lbl) if raw_lbl else infer_label_from_input(in_spec, index=index)
+    res_raw = data.get("resolution_scale")
+    samp_raw = data.get("custom_samples")
+    res_scale = int(res_raw) if res_raw not in (None, "", 0, "0") else None
+    cust_samp = int(samp_raw) if samp_raw not in (None, "", 0, "0") else None
+    guard = GuardConfig(
+        enabled=bool(data.get("guard_enabled", True)),
+        max_crash_retries=int(data.get("max_crash_retries", 2)),
+        on_job_error=str(data.get("on_job_error", "skip") or "skip"),
+    )
+    return JobSpec(
+        tag=str(data.get("tag") or f"P{index}"),
+        label=lbl,
+        input_spec=in_spec,
+        output_spec=out_spec,
+        preset=str(data.get("preset") or "opsi_a_studio"),
+        camera_mode=str(data.get("camera_mode") or "auto"),
+        frame_start=f_start,
+        frame_end=f_end,
+        guard=guard,
+        allow_cpu=bool(data.get("allow_cpu", False)),
+        backup_to_drive_if_local_download=bool(data.get("backup_to_drive_if_local_download", True)),
+        zip_frames_for_download=bool(data.get("zip_frames_for_download", False)),
+        enabled=bool(data.get("enabled", True)),
+        resolution_scale=res_scale,
+        custom_samples=cust_samp,
+        scene_name=str(data.get("scene_name") or "").strip(),
+    )

@@ -4,11 +4,21 @@ import tempfile
 import unittest
 
 from render_studio.config import (
+    GuardConfig,
+    JobSpec,
+    TargetSpec,
+    job_from_dict,
+    job_to_dict,
     parse_frame_range,
     parse_queue_text,
     parse_target,
 )
-from render_studio.environment import detect_blend_version
+from render_studio.environment import (
+    detect_blend_version,
+    execute_post_render_action,
+    get_live_hardware_stats,
+    scan_blend_folder,
+)
 
 
 class TestConfigAndParser(unittest.TestCase):
@@ -81,6 +91,46 @@ class TestConfigAndParser(unittest.TestCase):
             with gzip.open(gz_p, "wb") as gz:
                 gz.write(b"BLENDER17-01v0503" + b"\x00" * 52)
             self.assertEqual(detect_blend_version(gz_p), (5, 3))
+
+    def test_v2_job_serialization_and_folder_scan_and_post_action(self) -> None:
+        job = JobSpec(
+            tag="P2",
+            label="TestV2",
+            input_spec=TargetSpec("local", r"C:\tmp\a.blend", r"C:\tmp\a.blend"),
+            output_spec=TargetSpec("local", r"C:\tmp\out", r"C:\tmp\out"),
+            preset="opsi_a_studio",
+            frame_start=10,
+            frame_end=50,
+            guard=GuardConfig(enabled=True, max_crash_retries=3, on_job_error="stop"),
+            enabled=False,
+            resolution_scale=75,
+            custom_samples=64,
+            scene_name="AltScene",
+        )
+        raw = job_to_dict(job)
+        restored = job_from_dict(raw, index=2)
+        self.assertEqual(restored.tag, "P2")
+        self.assertEqual(restored.label, "TestV2")
+        self.assertEqual(restored.enabled, False)
+        self.assertEqual(restored.resolution_scale, 75)
+        self.assertEqual(restored.custom_samples, 64)
+        self.assertEqual(restored.scene_name, "AltScene")
+        self.assertEqual(restored.guard.max_crash_retries, 3)
+        self.assertEqual(restored.guard.on_job_error, "stop")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for fn in ("b.blend", "a.blend", "backup.blend1", "notes.txt"):
+                open(os.path.join(tmp, fn), "w", encoding="utf-8").close()
+            found = scan_blend_folder(tmp)
+            self.assertEqual([os.path.basename(p) for p in found], ["a.blend", "b.blend"])
+
+        self.assertEqual(execute_post_render_action("none", dry_run=True), "")
+        self.assertTrue(len(execute_post_render_action("sleep", dry_run=True)) > 0)
+        self.assertTrue(len(execute_post_render_action("hibernate", dry_run=True)) > 0)
+        self.assertTrue(len(execute_post_render_action("shutdown", dry_run=True)) > 0)
+        hw = get_live_hardware_stats()
+        self.assertIn("has_gpu", hw)
+        self.assertIn("ram_total_gb", hw)
 
 
 if __name__ == "__main__":

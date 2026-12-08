@@ -9,14 +9,14 @@ NB_PATH = os.path.join(REPO_ROOT, "Blender_Render_Studio.ipynb")
 
 def build_notebook() -> dict:
     cell0_md = [
-        "# 🎬 Blender Render Studio (1-Klik Cloud GPU)\n",
+        "# 🎬 Blender Render Studio v2.0 (1-Klik Cloud GPU)\n",
         "\n",
         "Render file `.blend` Anda di komputer mana saja tanpa install Blender atau setting ulang.\n",
         "\n",
         "### Cara Pakai (3 Langkah)\n",
-        "1. **Pilih GPU terbaik:** menu `Runtime` -> `Change runtime type` -> pilih **G4** (tercepat), **L4**, atau **T4** (hemat CU). *Hindari A100/V100 (tidak punya RT Cores untuk Blender) & jangan pilih TPU.*\n",
-        "2. **Isi Form di Sel 1:** tempel link/ID Google Drive (atau ketik `UPLOAD_LOKAL` / `DOWNLOAD_LOKAL`), lalu pilih kualitas.\n",
-        "3. **Klik tombol Play (▶):** jika memakai Google Drive, klik **Allow** saat jendela izin Google muncul. Setelah selesai (atau Safety Guard berhenti), runtime otomatis dimatikan agar saldo CU tidak bocor.\n",
+        "1. **Pilih GPU terbaik:** menu `Runtime` -> `Change runtime type` -> pilih **G4** (tercepat), **L4**, atau **T4** (hemat CU). *Hindari A100/V100 (tidak punya RT Cores) & jangan pilih TPU.*\n",
+        "2. **Isi Form di Sel 1:** tempel link/ID Google Drive (atau ketik `UPLOAD_LOKAL` / `DOWNLOAD_LOKAL`), atur kualitas / notifikasi Telegram jika mau.\n",
+        "3. **Klik tombol Play (▶):** jika memakai Google Drive, klik **Allow** saat jendela izin Google muncul. Runtime otomatis mati ketika antrean selesai.\n",
         "\n",
         "| GPU Colab | Kecepatan Blender Cycles | Estimasi Biaya CU | Rekomendasi |\n",
         "| :--- | :--- | :--- | :--- |\n",
@@ -26,26 +26,38 @@ def build_notebook() -> dict:
         "| **A100 / V100** | Boros untuk raytracing | ~10.5+ CU/jam | **Hindari** (0 RT Cores) |\n",
     ]
 
-    cell1_code = '''#@title 🎬 Blender Render Studio — Isi File & Folder Lalu Klik Play ▶ { display-mode: "form" }
-#@markdown ### 1. Target Tunggal (atau biarkan kosong jika mengisi MULTI_JOB_QUEUE di bawah)
+    cell1_code = '''#@title 🎬 Blender Render Studio v2.0 — Isi File & Folder Lalu Klik Play ▶ { display-mode: "form" }
+#@markdown ### 1. Target Tunggal (atau kosongkan jika mengisi MULTI_JOB_QUEUE di bawah)
 INPUT_BLEND = "" #@param {type:"string"}
 OUTPUT_FOLDER = "" #@param {type:"string"}
 JOB_LABEL = "" #@param {type:"string"}
 
 #@markdown ---
 #@markdown ### 2. Mode Antrean Banyak File (Opsional — 1 baris = 1 project)
-#@markdown Format: `Label :: Link/ID_Blend => Link/ID_Folder` (atau isi `UPLOAD_LOKAL` / `DOWNLOAD_LOKAL`)
+#@markdown Format: `Label :: Link/ID_Blend => Link/ID_Folder`
 MULTI_JOB_QUEUE = "" #@param {type:"string"}
 
 #@markdown ---
-#@markdown ### 3. Kualitas, Kamera & Perlindungan Otomatis
+#@markdown ### 3. Kualitas, Override & Perlindungan Otomatis
 QUALITY_PRESET = "opsi_a_studio" #@param ["opsi_a_studio", "draft_fast", "ultra_final", "preserve_blend"]
 CAMERA_MODE = "auto" #@param ["auto", "active_only", "all_cameras"]
 FRAME_RANGE = "" #@param {type:"string"}
+RESOLUTION_SCALE = 100 #@param {type:"integer"}
+CUSTOM_SAMPLES = 0 #@param {type:"integer"}
+SCENE_NAME = "" #@param {type:"string"}
 SAFETY_GUARD = True #@param {type:"boolean"}
+MAX_CRASH_RETRIES = 2 #@param {type:"integer"}
+ON_JOB_ERROR = "skip" #@param ["skip", "stop"]
 AUTO_DISCONNECT_WHEN_DONE = True #@param {type:"boolean"}
 BACKUP_TO_DRIVE_IF_LOCAL_DOWNLOAD = True #@param {type:"boolean"}
 ZIP_FRAMES_FOR_DOWNLOAD = False #@param {type:"boolean"}
+
+#@markdown ---
+#@markdown ### 4. Notifikasi & Kontrol HP Opsional (Telegram Bot / Discord)
+#@markdown Kosongkan jika tidak dipakai, atau simpan token di Colab Secrets (`BRS_TELEGRAM_TOKEN`, `BRS_TELEGRAM_CHAT_ID`, `BRS_DISCORD_WEBHOOK`).
+TELEGRAM_BOT_TOKEN = "" #@param {type:"string"}
+TELEGRAM_CHAT_ID = "" #@param {type:"string"}
+DISCORD_WEBHOOK_URL = "" #@param {type:"string"}
 REPO_BRANCH = "main" #@param {type:"string"}
 
 import os
@@ -76,6 +88,14 @@ run_from_colab_form(
     camera_mode=CAMERA_MODE,
     frame_range=FRAME_RANGE,
     safety_guard=SAFETY_GUARD,
+    max_crash_retries=MAX_CRASH_RETRIES,
+    on_job_error=ON_JOB_ERROR,
+    resolution_scale=RESOLUTION_SCALE,
+    custom_samples=CUSTOM_SAMPLES,
+    scene_name=SCENE_NAME,
+    telegram_bot_token=TELEGRAM_BOT_TOKEN,
+    telegram_chat_id=TELEGRAM_CHAT_ID,
+    discord_webhook_url=DISCORD_WEBHOOK_URL,
     auto_disconnect_when_done=AUTO_DISCONNECT_WHEN_DONE,
     backup_to_drive_if_local_download=BACKUP_TO_DRIVE_IF_LOCAL_DOWNLOAD,
     zip_frames_for_download=ZIP_FRAMES_FOR_DOWNLOAD,
@@ -86,7 +106,6 @@ run_from_colab_form(
 OUTPUT_FOLDER_TO_CHECK = "" #@param {type:"string"}
 REPO_BRANCH = "main" #@param {type:"string"}
 
-import json
 import os
 import subprocess
 import sys

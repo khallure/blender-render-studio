@@ -17,10 +17,23 @@ ap.add_argument("--comp-extra-dir", required=True)
 ap.add_argument("--unit-name", default="Main")
 ap.add_argument("--allow-cpu", action="store_true")
 ap.add_argument("--bench-frame", type=int, default=-999999)
+ap.add_argument("--scene-name", default="")
+ap.add_argument("--resolution-scale", type=int, default=0)
+ap.add_argument("--custom-samples", type=int, default=0)
+ap.add_argument("--pause-flag", default="")
 args = ap.parse_args(argv)
 
 preset = json.loads(args.preset_json)
-s = bpy.context.scene
+if args.scene_name:
+    if args.scene_name not in bpy.data.scenes:
+        raise RuntimeError(
+            f"Scene '{args.scene_name}' tidak ditemukan. Pilihan: {[sc.name for sc in bpy.data.scenes]}"
+        )
+    s = bpy.data.scenes[args.scene_name]
+    if getattr(bpy.context, "window", None) is not None:
+        bpy.context.window.scene = s
+else:
+    s = bpy.context.scene
 
 if not preset.get("preserve_scene_settings", False) or s.render.engine == "CYCLES":
     if s.render.engine != "CYCLES":
@@ -73,6 +86,11 @@ if s.render.engine == "CYCLES":
         s.cycles.denoising_input_passes = "RGB_ALBEDO_NORMAL"
     if hasattr(s.cycles, "denoising_use_gpu"):
         s.cycles.denoising_use_gpu = False
+    if int(args.custom_samples) > 0:
+        s.cycles.samples = int(args.custom_samples)
+
+if int(args.resolution_scale) > 0:
+    s.render.resolution_percentage = int(args.resolution_scale)
 
 if hasattr(s.render, "compositor_device"):
     s.render.compositor_device = "CPU"
@@ -113,7 +131,7 @@ remap_output_nodes(getattr(s, "node_tree", None))
 remap_output_nodes(getattr(s, "compositing_node_group", None))
 
 if args.camera:
-    cam_obj = bpy.data.objects.get(args.camera)
+    cam_obj = s.objects.get(args.camera) or bpy.data.objects.get(args.camera)
     if cam_obj is None:
         raise RuntimeError(f"Camera '{args.camera}' tidak ditemukan.")
     s.camera = cam_obj
@@ -121,8 +139,9 @@ if args.camera:
 os.makedirs(args.out_dir, exist_ok=True)
 samples_info = getattr(s.cycles, "samples", 0) if s.render.engine == "CYCLES" else 0
 print(
-    f"RAYTRACED_DEVICE={chosen_backend} | Engine={s.render.engine} | Samples={samples_info} | "
-    f"Compositor=CPU | UseComp={s.render.use_compositing} | View={s.view_settings.view_transform}/{s.view_settings.look} | "
+    f"RAYTRACED_DEVICE={chosen_backend} | Scene={s.name} | Engine={s.render.engine} | Samples={samples_info} | "
+    f"Scale={s.render.resolution_percentage}% | Compositor=CPU | UseComp={s.render.use_compositing} | "
+    f"View={s.view_settings.view_transform}/{s.view_settings.look} | "
     f"Format={s.render.image_settings.file_format}({s.render.image_settings.color_depth})",
     flush=True,
 )
@@ -134,11 +153,16 @@ if args.mode == "bench":
     out_p = os.path.join(args.out_dir, f"bench_preview{ext}")
     s.render.filepath = out_p
     t0 = time.time()
-    bpy.ops.render.render(write_still=True)
+    bpy.ops.render.render(write_still=True, scene=s.name)
     actual_p = out_p if os.path.isfile(out_p) else (out_p + ext)
     print(f"BENCH_READY|{actual_p}|{tf}|{time.time() - t0:.3f}", flush=True)
 else:
     for fnum in json.loads(args.frames_json):
+        if args.pause_flag and os.path.exists(args.pause_flag):
+            print("PAUSED_WAITING", flush=True)
+            while os.path.exists(args.pause_flag):
+                time.sleep(0.5)
+            print("RESUMED_RUNNING", flush=True)
         fname = f"{int(fnum):04d}{ext}"
         final_p = os.path.join(args.out_dir, fname)
         tmp_p = os.path.join(args.out_dir, f".tmp_{fname}")
@@ -146,7 +170,7 @@ else:
         s.frame_set(int(fnum))
         s.render.filepath = tmp_p
         t0 = time.time()
-        bpy.ops.render.render(write_still=True)
+        bpy.ops.render.render(write_still=True, scene=s.name)
         actual_tmp = tmp_p if os.path.isfile(tmp_p) else (tmp_p + ext)
         if not os.path.isfile(actual_tmp):
             raise RuntimeError(f"Render frame {fnum} tidak menghasilkan file {actual_tmp}")

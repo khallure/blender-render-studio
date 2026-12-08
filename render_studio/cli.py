@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 from typing import Any, Dict, List, Optional
 
 from . import COLAB_NOTEBOOK_URL, __version__
@@ -12,14 +13,20 @@ from .config import (
     JobSpec,
     PRESETS,
     VALID_CAMERA_MODES,
+    VALID_ERROR_POLICIES,
+    VALID_POST_ACTIONS,
     infer_label_from_input,
+    job_from_dict,
+    job_to_dict,
     parse_frame_range,
     parse_queue_text,
     parse_target,
     sanitize_label,
 )
 from .engine import CancelledByUser, GuardAbort, run_job, run_queue
-from .environment import run_doctor
+from .environment import execute_post_render_action, run_doctor
+from .notifier import NotifierConfig, RemoteNotifier
+from .session import SessionStore
 from .storage import authorize_local_drive
 
 
@@ -31,10 +38,24 @@ def build_colab_instructions(
     preset: str = "opsi_a_studio",
     camera_mode: str = "auto",
     frame_range: str = "",
+    max_crash_retries: int = 2,
+    on_job_error: str = "skip",
+    resolution_scale: Optional[int] = None,
+    custom_samples: Optional[int] = None,
+    scene_name: str = "",
 ) -> Dict[str, Any]:
     warnings: List[str] = []
     if queue_text.strip():
-        jobs = parse_queue_text(queue_text, preset=preset, camera_mode=camera_mode, frame_range=frame_range)
+        jobs = parse_queue_text(
+            queue_text,
+            preset=preset,
+            camera_mode=camera_mode,
+            frame_range=frame_range,
+            guard=GuardConfig(max_crash_retries=max_crash_retries, on_job_error=on_job_error),
+            resolution_scale=resolution_scale,
+            custom_samples=custom_samples,
+            scene_name=scene_name,
+        )
         colab_lines: List[str] = []
         for j in jobs:
             in_val = j.input_spec.raw.strip()
@@ -60,6 +81,11 @@ def build_colab_instructions(
             "QUALITY_PRESET": preset,
             "CAMERA_MODE": camera_mode,
             "FRAME_RANGE": frame_range,
+            "MAX_CRASH_RETRIES": max_crash_retries,
+            "ON_JOB_ERROR": on_job_error,
+            "RESOLUTION_SCALE": resolution_scale or 100,
+            "CUSTOM_SAMPLES": custom_samples or 0,
+            "SCENE_NAME": scene_name,
             "warnings": warnings,
         }
 
@@ -89,8 +115,125 @@ def build_colab_instructions(
         "QUALITY_PRESET": preset,
         "CAMERA_MODE": camera_mode,
         "FRAME_RANGE": frame_range,
+        "MAX_CRASH_RETRIES": max_crash_retries,
+        "ON_JOB_ERROR": on_job_error,
+        "RESOLUTION_SCALE": resolution_scale or 100,
+        "CUSTOM_SAMPLES": custom_samples or 0,
+        "SCENE_NAME": scene_name,
         "warnings": warnings,
     }
+
+
+def generate_batch_script(jobs: List[JobSpec], shell: str = "bat", post_action: str = "none") -> str:
+    """Generate standalone .bat or .sh file to execute queued jobs sequentially."""
+    is_win = shell.lower() == "bat"
+    lines: List[str] = []
+    if is_win:
+        lines.extend(["@echo off", "setlocal", "echo Blender Render Studio Batch Queue", ""])
+    else:
+        lines.extend(["#!/usr/bin/env bash", "set -euo pipefail", 'echo "Blender Render Studio Batch Queue"', ""])
+
+    for j in jobs:
+        if not j.enabled:
+            continue
+        cmd_parts = [
+            "python" if is_win else "python3",
+            "-m",
+            "render_studio.cli",
+            "render",
+            "--input",
+            f'"{j.input_spec.raw or j.input_spec.value}"',
+            "--output",
+            f'"{j.output_spec.raw or j.output_spec.value}"',
+            "--label",
+            f'"{j.label}"',
+            "--preset",
+            j.preset,
+            "--camera-mode",
+            j.camera_mode,
+            "--retries",
+            str(j.guard.max_crash_retries),
+        ]
+        if j.frame_start is not None and j.frame_end is not None:
+            fr = str(j.frame_start) if j.frame_start == j.frame_end else f"{j.frame_start}..{j.frame_end}"
+            cmd_parts.extend(["--frames", fr])
+        if j.resolution_scale:
+            cmd_parts.extend(["--resolution-scale", str(j.resolution_scale)])
+        if j.custom_samples:
+            cmd_parts.extend(["--samples", str(j.custom_samples)])
+        if j.scene_name:
+            cmd_parts.extend(["--scene", f'"{j.scene_name}"'])
+        if not j.guard.enabled:
+            cmd_parts.append("--no-guard")
+        if j.allow_cpu:
+            cmd_parts.append("--allow-cpu")
+        lines.append(" ".join(cmd_parts))
+        if not is_win and j.guard.on_job_error == "skip":
+            lines[-1] += " || true"
+
+    act = (post_action or "none").lower()
+    if act != "none":
+        lines.append("")
+        if is_win:
+            if act == "shutdown":
+                lines.append("shutdown /s /t 60")
+            elif act == "hibernate":
+                lines.append("shutdown /h")
+            elif act == "sleep":
+                lines.append("rundll32.exe powrprof.dll,SetSuspendState 0,1,0")
+        else:
+            if act == "shutdown":
+                lines.append("systemctl poweroff")
+            elif act == "hibernate":
+                lines.append("systemctl hibernate")
+            elif act == "sleep":
+                lines.append("systemctl suspend")
+    lines.append("")
+    return "\r\n".join(lines) if is_win else "\n".join(lines)
+
+
+def _make_cli_notifier(args: argparse.Namespace, store: SessionStore, cancel_ev: threading.Event, pause_ev: threading.Event, status_box: Dict[str, Any]) -> Optional[RemoteNotifier]:
+    saved = store.load_notifier_config()
+    cfg = NotifierConfig(
+        telegram_token=(getattr(args, "telegram_token", "") or saved.get("telegram_token", "")).strip(),
+        telegram_chat_id=(getattr(args, "telegram_chat_id", "") or saved.get("telegram_chat_id", "")).strip(),
+        discord_webhook=(getattr(args, "discord_webhook", "") or saved.get("discord_webhook", "")).strip(),
+    )
+    if not cfg.is_enabled():
+        return None
+    n = RemoteNotifier(
+        cfg,
+        status_provider=lambda: (
+            f"📦 Job: {status_box.get('job', '-')} | State: {'PAUSED' if pause_ev.is_set() else 'RUNNING'}\n"
+            f"🎞️ Frame: {status_box.get('done', 0)}/{status_box.get('total', 0)} | ETA {status_box.get('eta', 0.0):.1f}m"
+        ),
+        preview_provider=lambda: status_box.get("preview"),
+        on_pause=pause_ev.set,
+        on_resume=pause_ev.clear,
+        on_stop=cancel_ev.set,
+    )
+    n.start_bot_polling()
+    return n
+
+
+def _record_results(store: SessionStore, results: List[Dict[str, Any]]) -> None:
+    for r in results:
+        units = r.get("units") or {}
+        f_ok = sum(u.get("frames_ok", 0) for u in units.values()) if units else 0
+        f_exp = sum(u.get("frames_expected", 0) for u in units.values()) if units else 0
+        status = "DONE" if r.get("all_complete") else r.get("status", "INCOMPLETE")
+        store.append_history(
+            {
+                "tag": r.get("project", "P1"),
+                "label": r.get("label", "-"),
+                "backend": r.get("backend", "-"),
+                "status": status,
+                "frames_ok": f_ok,
+                "frames_expected": f_exp,
+                "elapsed_sec": r.get("elapsed_sec", 0),
+                "output": r.get("output", ""),
+            }
+        )
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
@@ -125,6 +268,11 @@ def _cmd_render(args: argparse.Namespace) -> int:
             preset=args.preset,
             camera_mode=args.camera_mode,
             frame_range=args.frames or "",
+            max_crash_retries=args.retries,
+            on_job_error=args.on_error,
+            resolution_scale=args.resolution_scale,
+            custom_samples=args.samples,
+            scene_name=args.scene or "",
         )
         print("Buka Google Colab 1-Klik:", info["colab_url"])
         print("Isi Form Cell di Colab:")
@@ -147,20 +295,62 @@ def _cmd_render(args: argparse.Namespace) -> int:
         camera_mode=args.camera_mode,
         frame_start=f_start,
         frame_end=f_end,
-        guard=GuardConfig(enabled=not args.no_guard),
+        guard=GuardConfig(
+            enabled=not args.no_guard,
+            max_crash_retries=max(0, args.retries),
+            on_job_error=args.on_error,
+        ),
         allow_cpu=args.allow_cpu,
+        resolution_scale=args.resolution_scale,
+        custom_samples=args.samples,
+        scene_name=args.scene or "",
     )
+    store = SessionStore()
+    cancel_ev, pause_ev = threading.Event(), threading.Event()
+    status_box: Dict[str, Any] = {"job": lbl, "done": 0, "total": 0, "eta": 0.0, "preview": os.path.join(store.state_dir, "latest_preview.png")}
+
+    def _ev(ev: Dict[str, Any]) -> None:
+        if ev.get("type") == "unit_start":
+            status_box["done"], status_box["total"] = ev.get("existing", 0), ev.get("total", 0)
+        elif ev.get("type") == "progress":
+            status_box["done"], status_box["total"], status_box["eta"] = ev.get("done", 0), ev.get("total", 0), ev.get("eta_min", 0.0)
+
+    notifier = _make_cli_notifier(args, store, cancel_ev, pause_ev, status_box)
+    store.save_session([job], status="RUNNING", current_index=0)
     try:
-        res = run_job(job, backend=args.backend, blender_bin=args.blender)
+        res = run_job(
+            job,
+            backend=args.backend,
+            blender_bin=args.blender,
+            cancel_event=cancel_ev,
+            pause_event=pause_ev,
+            event_cb=_ev,
+            notifier=notifier,
+            preview_out_path=status_box["preview"],
+        )
+        _record_results(store, [res])
+        store.clear_session()
+        if args.post_action != "none":
+            execute_post_render_action(args.post_action)
         return 0 if res.get("all_complete", False) else 2
-    except GuardAbort:
+    except GuardAbort as ga:
+        _record_results(store, [{"project": job.tag, "label": job.label, "status": "GUARD_STOPPED", "report": ga.report}])
+        store.save_session([job], status="STOPPED", current_index=0)
         return 3
     except CancelledByUser:
+        store.save_session([job], status="STOPPED", current_index=0)
         return 130
+    finally:
+        if notifier:
+            notifier.stop_bot_polling()
 
 
 def _load_jobs_from_file(path: str, args: argparse.Namespace) -> List[JobSpec]:
-    guard = GuardConfig(enabled=not args.no_guard)
+    guard = GuardConfig(
+        enabled=not args.no_guard,
+        max_crash_retries=max(0, args.retries),
+        on_job_error=args.on_error,
+    )
     with open(path, "r", encoding="utf-8") as fh:
         raw = fh.read()
     if path.lower().endswith(".json"):
@@ -169,24 +359,21 @@ def _load_jobs_from_file(path: str, args: argparse.Namespace) -> List[JobSpec]:
             raise ValueError("File JSON antrean harus berupa list of objects.")
         jobs: List[JobSpec] = []
         for idx, item in enumerate(data, start=1):
-            in_spec = parse_target(item["input"], role="input")
-            out_spec = parse_target(item["output"], role="output")
-            f_start, f_end = parse_frame_range(item.get("frames", args.frames or ""))
-            lbl = sanitize_label(item.get("label", "")) if item.get("label") else infer_label_from_input(in_spec, idx)
-            jobs.append(
-                JobSpec(
-                    tag=f"P{idx}",
-                    label=lbl,
-                    input_spec=in_spec,
-                    output_spec=out_spec,
-                    preset=item.get("preset", args.preset),
-                    camera_mode=item.get("camera_mode", args.camera_mode),
-                    frame_start=f_start,
-                    frame_end=f_end,
-                    guard=guard,
-                    allow_cpu=bool(item.get("allow_cpu", args.allow_cpu)),
-                )
-            )
+            merged = dict(item)
+            merged.setdefault("preset", args.preset)
+            merged.setdefault("camera_mode", args.camera_mode)
+            merged.setdefault("frames", args.frames or "")
+            merged.setdefault("allow_cpu", args.allow_cpu)
+            if args.resolution_scale is not None and not merged.get("resolution_scale"):
+                merged["resolution_scale"] = args.resolution_scale
+            if args.samples is not None and not merged.get("custom_samples"):
+                merged["custom_samples"] = args.samples
+            if getattr(args, "scene", "") and not merged.get("scene_name"):
+                merged["scene_name"] = args.scene
+            merged.setdefault("guard_enabled", not args.no_guard)
+            merged.setdefault("max_crash_retries", max(0, args.retries))
+            merged.setdefault("on_job_error", args.on_error)
+            jobs.append(job_from_dict(merged, index=idx))
         return jobs
     return parse_queue_text(
         raw,
@@ -195,6 +382,9 @@ def _load_jobs_from_file(path: str, args: argparse.Namespace) -> List[JobSpec]:
         frame_range=args.frames or "",
         guard=guard,
         allow_cpu=args.allow_cpu,
+        resolution_scale=args.resolution_scale,
+        custom_samples=args.samples,
+        scene_name=getattr(args, "scene", "") or "",
     )
 
 
@@ -203,9 +393,55 @@ def _cmd_queue(args: argparse.Namespace) -> int:
     if not jobs:
         print("Antrean kosong.")
         return 1
-    results = run_queue(jobs, backend=args.backend, blender_bin=args.blender)
-    ok = all(r.get("all_complete", False) for r in results) and len(results) == len(jobs)
-    return 0 if ok else 2
+    store = SessionStore()
+    cancel_ev, pause_ev = threading.Event(), threading.Event()
+    status_box: Dict[str, Any] = {"job": "", "done": 0, "total": 0, "eta": 0.0, "preview": os.path.join(store.state_dir, "latest_preview.png")}
+
+    def _ev(ev: Dict[str, Any]) -> None:
+        if ev.get("type") == "start":
+            status_box["job"] = f"{ev.get('job_tag', '')} {ev.get('job_label', '')}".strip()
+        elif ev.get("type") == "unit_start":
+            status_box["done"], status_box["total"] = ev.get("existing", 0), ev.get("total", 0)
+        elif ev.get("type") == "progress":
+            status_box["done"], status_box["total"], status_box["eta"] = ev.get("done", 0), ev.get("total", 0), ev.get("eta_min", 0.0)
+
+    notifier = _make_cli_notifier(args, store, cancel_ev, pause_ev, status_box)
+    store.save_session(jobs, status="RUNNING", current_index=0)
+    try:
+        results = run_queue(
+            jobs,
+            backend=args.backend,
+            blender_bin=args.blender,
+            cancel_event=cancel_ev,
+            pause_event=pause_ev,
+            event_cb=_ev,
+            notifier=notifier,
+            preview_out_path=status_box["preview"],
+            on_job_error=args.on_error,
+        )
+        _record_results(store, results)
+        store.clear_session()
+        if args.post_action != "none":
+            execute_post_render_action(args.post_action)
+        enabled_jobs = [j for j in jobs if j.enabled]
+        ok = all(r.get("all_complete", False) for r in results) and len(results) == len(enabled_jobs)
+        return 0 if ok else 2
+    except CancelledByUser:
+        store.save_session(jobs, status="STOPPED", current_index=0)
+        return 130
+    finally:
+        if notifier:
+            notifier.stop_bot_polling()
+
+
+def _cmd_export_script(args: argparse.Namespace) -> int:
+    jobs = _load_jobs_from_file(args.queue_file, args)
+    shell = "sh" if args.out.lower().endswith(".sh") else "bat"
+    script = generate_batch_script(jobs, shell=shell, post_action=args.post_action)
+    with open(args.out, "w", encoding="utf-8", newline="") as fh:
+        fh.write(script)
+    print(f"Script antrean diekspor ke: {os.path.abspath(args.out)} ({len(jobs)} jobs)")
+    return 0
 
 
 def _cmd_colab_link(args: argparse.Namespace) -> int:
@@ -221,6 +457,11 @@ def _cmd_colab_link(args: argparse.Namespace) -> int:
         preset=args.preset,
         camera_mode=args.camera_mode,
         frame_range=args.frames or "",
+        max_crash_retries=args.retries,
+        on_job_error=args.on_error,
+        resolution_scale=args.resolution_scale,
+        custom_samples=args.samples,
+        scene_name=args.scene or "",
     )
     print(json.dumps(info, indent=2, ensure_ascii=False))
     return 0
@@ -229,7 +470,7 @@ def _cmd_colab_link(args: argparse.Namespace) -> int:
 def _cmd_ui(args: argparse.Namespace) -> int:
     from .web_ui import serve_ui
 
-    serve_ui(port=args.port, open_browser=not args.no_browser)
+    serve_ui(port=args.port, open_browser=not args.no_browser, lan_mode=args.lan)
     return 0
 
 
@@ -253,6 +494,15 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--preset", choices=list(PRESETS.keys()), default="opsi_a_studio")
         p.add_argument("--camera-mode", choices=list(VALID_CAMERA_MODES), default="auto")
         p.add_argument("--frames", default="", help="Contoh: 1..120 atau 0-575")
+        p.add_argument("--resolution-scale", type=int, default=None, help="Override skala resolusi (10..200)")
+        p.add_argument("--samples", type=int, default=None, help="Override jumlah Cycles samples")
+        p.add_argument("--scene", default="", help="Pilih nama Scene spesifik di dalam .blend")
+        p.add_argument("--retries", type=int, default=2, help="Auto-retry saat Blender crash/timeout")
+        p.add_argument("--on-error", choices=list(VALID_ERROR_POLICIES), default="skip")
+        p.add_argument("--post-action", choices=list(VALID_POST_ACTIONS), default="none")
+        p.add_argument("--telegram-token", default="")
+        p.add_argument("--telegram-chat-id", default="")
+        p.add_argument("--discord-webhook", default="")
         p.add_argument("--no-guard", action="store_true", help="Matikan Safety Guard")
         p.add_argument("--allow-cpu", action="store_true", help="Izinkan render CPU jika GPU lokal tidak mendukung")
         p.add_argument("--blender", default=None, help="Path eksplisit ke blender executable")
@@ -269,6 +519,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_render_opts(p_q)
     p_q.set_defaults(func=_cmd_queue)
 
+    p_exp = sub.add_parser("export-script", help="Ekspor antrean ke script .bat / .sh mandiri.")
+    p_exp.add_argument("--queue-file", required=True)
+    p_exp.add_argument("--out", required=True)
+    _add_render_opts(p_exp)
+    p_exp.set_defaults(func=_cmd_export_script)
+
     p_cl = sub.add_parser("colab-link", help="Hasilkan link Google Colab 1-klik + form siap tempel.")
     p_cl.add_argument("--input", default="")
     p_cl.add_argument("--output", default="")
@@ -277,11 +533,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_cl.add_argument("--preset", choices=list(PRESETS.keys()), default="opsi_a_studio")
     p_cl.add_argument("--camera-mode", choices=list(VALID_CAMERA_MODES), default="auto")
     p_cl.add_argument("--frames", default="")
+    p_cl.add_argument("--resolution-scale", type=int, default=None)
+    p_cl.add_argument("--samples", type=int, default=None)
+    p_cl.add_argument("--scene", default="")
+    p_cl.add_argument("--retries", type=int, default=2)
+    p_cl.add_argument("--on-error", choices=list(VALID_ERROR_POLICIES), default="skip")
     p_cl.set_defaults(func=_cmd_colab_link)
 
     p_ui = sub.add_parser("ui", help="Buka Launcher Web Studio di PC lokal.")
     p_ui.add_argument("--port", type=int, default=8765)
     p_ui.add_argument("--no-browser", action="store_true")
+    p_ui.add_argument("--lan", action="store_true", help="Izinkan akses dari HP di Wi-Fi sama dengan PIN")
     p_ui.set_defaults(func=_cmd_ui)
 
     p_ad = sub.add_parser("auth-drive", help="Login Google Drive lokal 1x (opsional untuk PC tanpa Drive Desktop).")

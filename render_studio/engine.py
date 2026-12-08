@@ -50,6 +50,28 @@ def _script_path(name: str) -> str:
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "blender_scripts", name)
 
 
+def _sync_pause_flag(pause_event: Optional[threading.Event], flag_path: str) -> None:
+    if pause_event and pause_event.is_set():
+        if not os.path.exists(flag_path):
+            with open(flag_path, "w", encoding="utf-8") as fh:
+                fh.write("PAUSED\n")
+    elif os.path.exists(flag_path):
+        try:
+            os.remove(flag_path)
+        except OSError:
+            pass
+
+
+def _copy_preview(src_path: str, preview_out_path: Optional[str]) -> str:
+    if not preview_out_path or not os.path.isfile(src_path):
+        return src_path
+    os.makedirs(os.path.dirname(os.path.abspath(preview_out_path)), exist_ok=True)
+    tmp = preview_out_path + ".tmp"
+    shutil.copy2(src_path, tmp)
+    os.replace(tmp, preview_out_path)
+    return preview_out_path
+
+
 def compute_png_mean_luma(png_path: str) -> float:
     """Compute approximate mean RGB brightness (0..255). Uses Pillow if available, else pure-stdlib PNG sampler."""
     try:
@@ -417,11 +439,14 @@ def run_job(
     blender_bin: Optional[str] = None,
     work_dir: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
+    pause_event: Optional[threading.Event] = None,
     event_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
     colab_svc: Optional[Any] = None,
     local_drive_svc: Optional[Any] = None,
+    notifier: Optional[Any] = None,
+    preview_out_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Execute one Blender render job end-to-end with audit, safety guard, resume, and video pack."""
+    """Execute one Blender render job end-to-end with audit, safety guard, auto-retry, pause, resume, and video pack."""
     if job.preset not in PRESETS:
         raise ValueError(f"Preset {job.preset!r} tidak dikenal.")
 
@@ -432,6 +457,8 @@ def run_job(
     own_temp = work_dir is None
     active_work = os.path.abspath(work_dir) if work_dir else tempfile.mkdtemp(prefix=f"brs_{job.tag}_")
     os.makedirs(active_work, exist_ok=True)
+    pause_flag = os.path.join(active_work, f"{job.tag}_pause.flag")
+    job_t0 = time.time()
 
     try:
         gpu_info = detect_gpu()
@@ -464,7 +491,7 @@ def run_job(
         _emit(event_cb, "info", f"[{job.tag}] BLENDER={maj}.{mn} -> {bbin} (fresh={fresh_blender})")
 
         audit_path = os.path.join(active_work, f"{job.tag}_audit.json")
-        env = dict(os.environ, RENDER_STUDIO_AUDIT_OUT=audit_path)
+        env = dict(os.environ, RENDER_STUDIO_AUDIT_OUT=audit_path, RENDER_STUDIO_SCENE_NAME=job.scene_name or "")
         ares = subprocess.run(
             [
                 bbin,
@@ -482,6 +509,8 @@ def run_job(
         )
         if ares.returncode != 0 or not os.path.isfile(audit_path):
             err_tail = ((ares.stderr or "") + "\n" + (ares.stdout or ""))[-800:]
+            if notifier:
+                notifier.send_message(f"⚠️ [{job.tag}] {job.label} gagal audit scene:\n{err_tail[-300:]}")
             if job.guard.enabled:
                 _guard_stop(storage, job, "BLENDER_AUDIT_FAILED", "AUDIT", 0, None, {"stderr": err_tail}, event_cb)
             raise RuntimeError(f"[{job.tag}] Audit gagal: {err_tail}")
@@ -493,34 +522,35 @@ def run_job(
         _emit(
             event_cb,
             "audit",
-            f"[{job.tag}] AUDIT: {audit['render_engine']} | {audit['resolution_x']}x{audit['resolution_y']}@{audit['fps']:.0f}fps | "
+            f"[{job.tag}] AUDIT: {audit['render_engine']} | Scene={audit['scene_name']} | "
+            f"{audit['resolution_x']}x{audit['resolution_y']}@{audit['fps']:.0f}fps | "
             f"mode={audit['multi_cam_mode']} | frames={audit['frame_start']}..{audit['frame_end']} | "
             f"comp_nodes={audit['compositor_node_count']}(undef={len(audit['compositor_undefined_nodes'])}) | "
             f"missing_img={len(audit['missing_images'])}",
             audit=audit,
         )
 
+        if notifier:
+            notifier.send_message(
+                f"🎬 [{job.tag}] Mulai render *{job.label}* ({backend_mode.upper()}, {gpu_info.get('gpu_name', 'CPU')})\n"
+                f"Scene: {audit['scene_name']} | {audit['resolution_x']}x{audit['resolution_y']} | Frames: {audit['frame_start']}..{audit['frame_end']}"
+            )
+
         if job.guard.enabled:
+            guard_reason = None
+            guard_extra: Optional[Dict[str, Any]] = None
             if audit.get("missing_images"):
-                _guard_stop(
-                    storage, job, "MISSING_PACKED_IMAGES", "AUDIT", "PRE_RENDER_AUDIT", None,
-                    {"missing": audit["missing_images"]}, event_cb,
-                )
-            if audit.get("missing_libraries"):
-                _guard_stop(
-                    storage, job, "MISSING_LINKED_LIBRARIES", "AUDIT", "PRE_RENDER_AUDIT", None,
-                    {"missing_libraries": audit["missing_libraries"]}, event_cb,
-                )
-            if audit.get("compositor_undefined_nodes"):
-                _guard_stop(
-                    storage, job, "UNDEFINED_COMPOSITOR_NODES", "AUDIT", "PRE_RENDER_AUDIT", None,
-                    {"undef": audit["compositor_undefined_nodes"]}, event_cb,
-                )
-            if job.preset != "preserve_blend" and audit.get("render_engine") != "CYCLES":
-                _guard_stop(
-                    storage, job, f"UNSUPPORTED_ENGINE_{audit.get('render_engine')}", "AUDIT", "PRE_RENDER_AUDIT", None,
-                    None, event_cb,
-                )
+                guard_reason, guard_extra = "MISSING_PACKED_IMAGES", {"missing": audit["missing_images"]}
+            elif audit.get("missing_libraries"):
+                guard_reason, guard_extra = "MISSING_LINKED_LIBRARIES", {"missing_libraries": audit["missing_libraries"]}
+            elif audit.get("compositor_undefined_nodes"):
+                guard_reason, guard_extra = "UNDEFINED_COMPOSITOR_NODES", {"undef": audit["compositor_undefined_nodes"]}
+            elif job.preset != "preserve_blend" and audit.get("render_engine") != "CYCLES":
+                guard_reason = f"UNSUPPORTED_ENGINE_{audit.get('render_engine')}"
+            if guard_reason:
+                if notifier:
+                    notifier.send_message(f"🛑 [{job.tag}] {job.label} dihentikan Guard saat audit: {guard_reason}")
+                _guard_stop(storage, job, guard_reason, "AUDIT", "PRE_RENDER_AUDIT", None, guard_extra, event_cb)
 
         units = _build_units(audit, camera_mode=job.camera_mode)
         s_f = job.frame_start if job.frame_start is not None else int(audit["frame_start"])
@@ -533,6 +563,16 @@ def run_job(
         preset_cfg = PRESETS[job.preset]
         preset_json = json.dumps(preset_cfg)
         worker_script = _script_path("render_worker.py")
+
+        override_args: List[str] = []
+        if job.scene_name:
+            override_args.extend(["--scene-name", job.scene_name])
+        if job.resolution_scale is not None:
+            override_args.extend(["--resolution-scale", str(int(job.resolution_scale))])
+        if job.custom_samples is not None:
+            override_args.extend(["--custom-samples", str(int(job.custom_samples))])
+        if job.allow_cpu:
+            override_args.append("--allow-cpu")
 
         if job.guard.enabled:
             bench_dir = os.path.join(active_work, f"{job.tag}_bench")
@@ -562,29 +602,42 @@ def run_job(
                 "BENCH",
                 "--bench-frame",
                 str(bench_frame),
-            ]
-            if job.allow_cpu:
-                bcmd.append("--allow-cpu")
+            ] + override_args
 
             bproc = subprocess.run(bcmd, capture_output=True, text=True)
             mb = re.search(r"BENCH_READY\|([^|]+)\|(-?\d+)\|([\d.]+)", bproc.stdout or "")
             if bproc.returncode != 0 or not mb:
+                err_b = ((bproc.stderr or "") + "\n" + (bproc.stdout or ""))[-800:]
+                if notifier:
+                    notifier.send_message(f"🛑 [{job.tag}] Benchmark gagal di frame {bench_frame}.")
                 _guard_stop(
                     storage, job, "BENCH_FAILED", units[0]["unit_name"], bench_frame, None,
-                    {"stderr": ((bproc.stderr or "") + "\n" + (bproc.stdout or ""))[-800:]}, event_cb,
+                    {"stderr": err_b}, event_cb,
                 )
 
             bp, bf, bs = mb.group(1), int(mb.group(2)), float(mb.group(3))
             bsz = os.path.getsize(bp)
             storage.upload_file(storage.root_ref, "00_BENCHMARK_PREVIEW" + os.path.splitext(bp)[1], bp, None, "image/png", False)
             luma = compute_png_mean_luma(bp) if bp.lower().endswith(".png") and bsz > 1024 else 99.0
-            _emit(event_cb, "bench", f"[{job.tag}] BENCH_FRAME={bf} | SEC={bs:.2f}s | SIZE_KB={bsz/1024:.1f} | LUMA={luma:.2f}")
+            shown_bp = _copy_preview(bp, preview_out_path) if bp.lower().endswith(".png") else bp
+            _emit(
+                event_cb,
+                "bench",
+                f"[{job.tag}] BENCH_FRAME={bf} | SEC={bs:.2f}s | SIZE_KB={bsz/1024:.1f} | LUMA={luma:.2f}",
+                preview_path=shown_bp,
+            )
+            if notifier and bp.lower().endswith(".png"):
+                notifier.send_photo(bp, caption=f"[{job.tag}] Benchmark Frame {bf}: {bs:.1f}s | Luma {luma:.1f}")
             if bsz <= job.guard.min_frame_bytes or luma < job.guard.min_bench_luma:
+                if notifier:
+                    notifier.send_message(f"🛑 [{job.tag}] Guard Stop: Benchmark hitam/corrupt di frame {bf} (luma={luma:.2f}).")
                 _guard_stop(
                     storage, job, f"BENCH_BLACK_OR_CORRUPT(bytes={bsz},luma={luma:.2f})", units[0]["unit_name"], bf, None,
                     None, event_cb,
                 )
             if (not fresh_blender) and (not job.allow_cpu) and bs > job.guard.max_bench_sec:
+                if notifier:
+                    notifier.send_message(f"🛑 [{job.tag}] Guard Stop: Benchmark terlalu lambat ({bs:.1f}s > {job.guard.max_bench_sec}s).")
                 _guard_stop(
                     storage, job, f"BENCH_TOO_SLOW({bs:.2f}s>{job.guard.max_bench_sec}s)", units[0]["unit_name"], bf, None,
                     None, event_cb,
@@ -605,28 +658,38 @@ def run_job(
 
             uname, ucam = u["unit_name"], u["camera"]
             ufid = storage.ensure_folder(frames_root_ref, uname)
-            ex_map = storage.list_files(ufid)
-            missing = [fn for fn in all_frames if ex_map.get(f"{fn:04d}{ext}", {}).get("size", 0) <= job.guard.min_frame_bytes]
-            _emit(
-                event_cb,
-                "unit_start",
-                f"\n=== [{job.tag}:{uname}] Existing={len(all_frames)-len(missing)}/{len(all_frames)} | ToRender={len(missing)} ===",
-                existing=len(all_frames) - len(missing),
-                total=len(all_frames),
-                to_render=len(missing),
-                unit=uname,
-            )
-
             staging = os.path.join(active_work, f"{job.tag}_staging", uname)
             comp_extra = os.path.join(active_work, f"{job.tag}_comp_extra")
             os.makedirs(staging, exist_ok=True)
-            t0 = time.time()
-            done_now = 0
-            cur_frame: Optional[int] = None
-            consec_slow: List[tuple[int, float]] = []
-            last_ok = max([fn for fn in all_frames if fn not in missing], default=None)
 
-            if missing:
+            max_attempts = 1 + max(0, int(job.guard.max_crash_retries))
+            notified_milestones = set()
+            t_unit_start = time.time()
+            done_total = 0
+
+            for attempt in range(max_attempts):
+                if cancel_event and cancel_event.is_set():
+                    raise CancelledByUser("Dibatalkan oleh user.")
+
+                ex_map = storage.list_files(ufid)
+                missing = [fn for fn in all_frames if ex_map.get(f"{fn:04d}{ext}", {}).get("size", 0) <= job.guard.min_frame_bytes]
+                if attempt == 0:
+                    _emit(
+                        event_cb,
+                        "unit_start",
+                        f"\n=== [{job.tag}:{uname}] Existing={len(all_frames)-len(missing)}/{len(all_frames)} | ToRender={len(missing)} ===",
+                        existing=len(all_frames) - len(missing),
+                        total=len(all_frames),
+                        to_render=len(missing),
+                        unit=uname,
+                    )
+
+                if not missing:
+                    break
+
+                last_ok = max([fn for fn in all_frames if fn not in missing], default=None)
+                cur_frame: Optional[int] = None
+                consec_slow: List[tuple[int, float]] = []
                 cmd = [
                     bbin,
                     "-b",
@@ -651,35 +714,53 @@ def run_job(
                     comp_extra,
                     "--unit-name",
                     uname,
-                ]
-                if job.allow_cpu:
-                    cmd.append("--allow-cpu")
+                    "--pause-flag",
+                    pause_flag,
+                ] + override_args
 
                 futs = []
                 lq: queue.Queue[Optional[str]] = queue.Queue()
+                _sync_pause_flag(pause_event, pause_flag)
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-                threading.Thread(
-                    target=lambda: ([lq.put(ln) for ln in proc.stdout], lq.put(None)),  # type: ignore
-                    daemon=True,
-                ).start()
+
+                def _read_stdout() -> None:
+                    try:
+                        if proc.stdout is not None:
+                            for ln in proc.stdout:
+                                lq.put(ln)
+                    finally:
+                        if proc.stdout is not None:
+                            try:
+                                proc.stdout.close()
+                            except Exception:
+                                pass
+                        lq.put(None)
+
+                threading.Thread(target=_read_stdout, daemon=True).start()
                 g_reason: Optional[str] = None
                 g_frame: Optional[int] = None
                 state_fid: Optional[str] = None
+                is_paused = False
+                done_attempt = 0
 
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     while True:
+                        _sync_pause_flag(pause_event, pause_flag)
                         if cancel_event and cancel_event.is_set():
                             _terminate_proc(proc)
                             for fut in futs:
                                 fut.result()
                             raise CancelledByUser("Dihentikan oleh user.")
 
-                        wd = job.guard.first_frame_watchdog_sec if (done_now == 0 and not job.guard.enabled) else job.guard.frame_watchdog_sec
+                        wd = job.guard.first_frame_watchdog_sec if (done_total == 0 and not job.guard.enabled) else job.guard.frame_watchdog_sec
+                        poll_s = min(1.5, wd) if (cancel_event or pause_event) else wd
                         try:
-                            line = lq.get(timeout=min(2.0, wd) if cancel_event else wd)
+                            line = lq.get(timeout=poll_s)
                         except queue.Empty:
-                            if cancel_event:
-                                # Re-check cancel every 2s until total watchdog expires
+                            if is_paused or (pause_event and pause_event.is_set()):
+                                setattr(proc, "_last_activity", time.time())
+                                continue
+                            if cancel_event or pause_event:
                                 wait_start = getattr(proc, "_last_activity", time.time())
                                 if time.time() - wait_start < wd:
                                     continue
@@ -690,13 +771,22 @@ def run_job(
                         setattr(proc, "_last_activity", time.time())
                         if line is None:
                             break
+                        stripped = line.strip()
+                        if stripped == "PAUSED_WAITING":
+                            is_paused = True
+                            _emit(event_cb, "pause", f"[{job.tag}:{uname}] PAUSED_WAITING (menunggu Resume...)")
+                            continue
+                        if stripped == "RESUMED_RUNNING":
+                            is_paused = False
+                            _emit(event_cb, "resume", f"[{job.tag}:{uname}] RESUMED_RUNNING (melanjutkan render...)")
+                            continue
                         if "RAYTRACED_DEVICE=" in line or "Error" in line or "Traceback" in line:
                             _emit(event_cb, "blender_log", line.rstrip("\r\n"))
 
                         if line.startswith("FRAME_START|"):
-                            cur_frame = int(line.strip().split("|")[1])
+                            cur_frame = int(stripped.split("|")[1])
                         elif line.startswith("FRAME_READY|"):
-                            _, fp, fn, fnum_s, dt_s = line.strip().split("|")
+                            _, fp, fn, fnum_s, dt_s = stripped.split("|")
                             fnum_i, dt_f = int(fnum_s), float(dt_s)
                             fsize = os.path.getsize(fp)
                             if fsize <= job.guard.min_frame_bytes:
@@ -707,9 +797,11 @@ def run_job(
                             futs.append(
                                 pool.submit(storage.upload_file, ufid, fn, fp, ex_id, "image/png", ex_id is None)
                             )
-                            done_now += 1
+                            done_attempt += 1
+                            done_total += 1
                             last_ok = fnum_i
 
+                            shown_fp = _copy_preview(fp, preview_out_path) if fp.lower().endswith(".png") else fp
                             if job.guard.enabled:
                                 if dt_f > job.guard.max_single_frame_sec:
                                     g_reason, g_frame = (
@@ -731,27 +823,43 @@ def run_job(
                                     _terminate_proc(proc)
                                     break
 
-                            avg = (time.time() - t0) / done_now
-                            rem = (len(missing) - done_now) * avg / 60.0
-                            if done_now % 5 == 0 or done_now == len(missing) or len(missing) <= 10:
+                            avg = (time.time() - t_unit_start) / done_total
+                            rem_frames = len(missing) - done_attempt
+                            rem = rem_frames * avg / 60.0
+                            total_existing_now = len(all_frames) - rem_frames
+                            pct_now = int(100 * total_existing_now / max(1, len(all_frames)))
+
+                            if done_attempt % 5 == 0 or done_attempt == len(missing) or len(missing) <= 10:
                                 _emit(
                                     event_cb,
                                     "progress",
-                                    f"[{job.tag}:{uname}] {done_now}/{len(missing)} (frame {fnum_i}) | "
-                                    f"el {(time.time()-t0)/60:.1f}m | last {dt_f:.2f}s | avg {avg:.2f}s | ETA {rem:.1f}m",
-                                    done=done_now,
-                                    total=len(missing),
+                                    f"[{job.tag}:{uname}] {total_existing_now}/{len(all_frames)} (frame {fnum_i}) | "
+                                    f"el {(time.time()-t_unit_start)/60:.1f}m | last {dt_f:.2f}s | avg {avg:.2f}s | ETA {rem:.1f}m",
+                                    done=total_existing_now,
+                                    total=len(all_frames),
                                     frame=fnum_i,
                                     last_sec=dt_f,
                                     avg_sec=avg,
                                     eta_min=rem,
                                     unit=uname,
+                                    preview_path=shown_fp,
                                 )
-                            if done_now % 20 == 0 or done_now == len(missing):
+
+                            if notifier and len(all_frames) >= 4:
+                                for ms in (25, 50, 75):
+                                    if pct_now >= ms and ms not in notified_milestones:
+                                        notified_milestones.add(ms)
+                                        cap = f"⏳ [{job.tag}] {job.label}: {ms}% ({total_existing_now}/{len(all_frames)} frame) | ETA {rem:.1f} menit"
+                                        if ms == 50 and fp.lower().endswith(".png"):
+                                            notifier.send_photo(fp, caption=cap)
+                                        else:
+                                            notifier.send_message(cap)
+
+                            if done_total % 20 == 0 or done_attempt == len(missing):
                                 state_doc["units"][uname] = {
-                                    "done_this_run": done_now,
+                                    "done_this_run": done_total,
                                     "last_frame": fnum_i,
-                                    "remaining": len(missing) - done_now,
+                                    "remaining": rem_frames,
                                 }
                                 state_doc["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
                                 try:
@@ -773,14 +881,36 @@ def run_job(
                     for fut in futs:
                         fut.result()
 
-                if g_reason:
-                    if job.guard.enabled:
-                        _guard_stop(storage, job, g_reason, ucam or uname, g_frame, last_ok, None, event_cb)
-                    raise RuntimeError(f"[{job.tag}] {g_reason} at frame {g_frame}")
-                if rc != 0:
-                    if job.guard.enabled:
-                        _guard_stop(storage, job, f"BLENDER_RC_{rc}", ucam or uname, cur_frame, last_ok, None, event_cb)
-                    raise RuntimeError(f"[{job.tag}] Blender exit {rc} at frame {cur_frame}")
+                if not g_reason and rc == 0:
+                    break
+
+                err_reason = g_reason or f"BLENDER_RC_{rc}"
+                err_frame = g_frame if g_reason else cur_frame
+                non_retryable = bool(
+                    g_reason
+                    and (
+                        g_reason.startswith("CORRUPT_FRAME")
+                        or g_reason.startswith("SINGLE_FRAME_TOO_SLOW")
+                        or "_CONSECUTIVE_FRAMES_" in g_reason
+                    )
+                )
+                can_retry = (not non_retryable) and (attempt < max_attempts - 1)
+                if can_retry:
+                    msg_r = (
+                        f"[{job.tag}:{uname}] Blender terhenti ({err_reason}) di frame {err_frame} — "
+                        f"auto-retry {attempt + 1}/{max_attempts - 1}..."
+                    )
+                    _emit(event_cb, "retry", msg_r, attempt=attempt + 1, reason=err_reason, frame=err_frame)
+                    if notifier:
+                        notifier.send_message(f"🔄 {msg_r}")
+                    time.sleep(2.0)
+                    continue
+
+                if notifier:
+                    notifier.send_message(f"🛑 [{job.tag}] {job.label} berhenti di frame {err_frame}: {err_reason}")
+                if job.guard.enabled:
+                    _guard_stop(storage, job, err_reason, ucam or uname, err_frame, last_ok, None, event_cb)
+                raise RuntimeError(f"[{job.tag}] {err_reason} at frame {err_frame}")
 
             uc_dir = os.path.join(comp_extra, uname)
             if os.path.isdir(uc_dir):
@@ -825,9 +955,12 @@ def run_job(
             shutil.rmtree(staging, ignore_errors=True)
 
         vmap = storage.list_files(videos_root_ref)
+        elapsed_job = round(time.time() - job_t0, 2)
         summary: Dict[str, Any] = {
             "project": job.tag,
             "label": job.label,
+            "backend": backend_mode,
+            "elapsed_sec": elapsed_job,
             "output": storage.describe(),
             "output_root_ref": storage.root_ref,
             "units": {},
@@ -842,7 +975,7 @@ def run_job(
             mp4_name = f"{uname}_master.mp4"
             mp4_sz = vmap.get(mp4_name, {}).get("size", 0)
             require_mp4 = ext == ".png" and ffmpeg_bin is not None
-            u_ok = (ok == len(all_frames)) and ((not require_mp4) or (mp4_sz > job.guard.min_frame_bytes))
+            u_ok = (ok == len(all_frames)) and ((not require_mp4) or (mp4_sz > 1024))
             if not u_ok:
                 summary["all_complete"] = False
             summary["units"][uname] = {
@@ -867,8 +1000,23 @@ def run_job(
             f"{job.tag}_ALL_DONE_VERIFIED={'TRUE' if summary['all_complete'] else 'FALSE'}",
             summary=summary,
         )
+        if notifier:
+            out_link = (
+                f"https://drive.google.com/drive/folders/{storage.root_ref}"
+                if job.output_spec.kind == "gdrive_folder"
+                else storage.root_ref
+            )
+            notifier.send_message(
+                f"✅ [{job.tag}] {job.label} SELESAI ({elapsed_job/60:.1f} menit) | Verified={summary['all_complete']}\n"
+                f"Output: {out_link}"
+            )
         return summary
     finally:
+        if os.path.exists(pause_flag):
+            try:
+                os.remove(pause_flag)
+            except OSError:
+                pass
         if own_temp:
             shutil.rmtree(active_work, ignore_errors=True)
 
@@ -879,14 +1027,20 @@ def run_queue(
     blender_bin: Optional[str] = None,
     work_dir: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
+    pause_event: Optional[threading.Event] = None,
     event_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
     colab_svc: Optional[Any] = None,
     local_drive_svc: Optional[Any] = None,
+    notifier: Optional[Any] = None,
+    preview_out_path: Optional[str] = None,
+    on_job_error: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
-    for job in jobs:
+    active_jobs = [j for j in jobs if j.enabled]
+    for idx, job in enumerate(active_jobs):
         if cancel_event and cancel_event.is_set():
             raise CancelledByUser("Antrean dihentikan oleh user.")
+        _emit(event_cb, "queue_step", f"[{job.tag}] Memulai antrean {idx + 1}/{len(active_jobs)}: {job.label}", index=idx, total_jobs=len(active_jobs))
         try:
             res = run_job(
                 job,
@@ -894,13 +1048,20 @@ def run_queue(
                 blender_bin=blender_bin,
                 work_dir=work_dir,
                 cancel_event=cancel_event,
+                pause_event=pause_event,
                 event_cb=event_cb,
                 colab_svc=colab_svc,
                 local_drive_svc=local_drive_svc,
+                notifier=notifier,
+                preview_out_path=preview_out_path,
             )
             results.append(res)
         except GuardAbort as ga:
+            policy = on_job_error or job.guard.on_job_error
+            results.append({"project": job.tag, "label": job.label, "status": "GUARD_STOPPED", "report": ga.report})
+            if policy == "skip" and idx < len(active_jobs) - 1:
+                _emit(event_cb, "warn", f"[{job.tag}] Safety Guard aktif — project di-skip, lanjut ke antrean berikutnya ({idx + 2}/{len(active_jobs)}).")
+                continue
             _emit(event_cb, "warn", f"[{job.tag}] Safety Guard aktif — antrean berhenti aman agar runtime/kuota aman.")
-            results.append({"project": job.tag, "status": "GUARD_STOPPED", "report": ga.report})
             break
     return results
