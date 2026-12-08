@@ -15,6 +15,7 @@ from .config import (
     VALID_CAMERA_MODES,
     VALID_ERROR_POLICIES,
     VALID_POST_ACTIONS,
+    encode_quick_config,
     infer_label_from_input,
     job_from_dict,
     job_to_dict,
@@ -43,6 +44,7 @@ def build_colab_instructions(
     resolution_scale: Optional[int] = None,
     custom_samples: Optional[int] = None,
     scene_name: str = "",
+    safety_guard: bool = True,
 ) -> Dict[str, Any]:
     warnings: List[str] = []
     if queue_text.strip():
@@ -51,7 +53,7 @@ def build_colab_instructions(
             preset=preset,
             camera_mode=camera_mode,
             frame_range=frame_range,
-            guard=GuardConfig(max_crash_retries=max_crash_retries, on_job_error=on_job_error),
+            guard=GuardConfig(enabled=bool(safety_guard), max_crash_retries=max_crash_retries, on_job_error=on_job_error),
             resolution_scale=resolution_scale,
             custom_samples=custom_samples,
             scene_name=scene_name,
@@ -71,7 +73,7 @@ def build_colab_instructions(
                 )
                 out_val = "DOWNLOAD_LOKAL"
             colab_lines.append(f"{j.label} :: {in_val} => {out_val}")
-        return {
+        info: Dict[str, Any] = {
             "colab_url": COLAB_NOTEBOOK_URL,
             "mode": "queue",
             "INPUT_BLEND": "",
@@ -81,6 +83,7 @@ def build_colab_instructions(
             "QUALITY_PRESET": preset,
             "CAMERA_MODE": camera_mode,
             "FRAME_RANGE": frame_range,
+            "SAFETY_GUARD": bool(safety_guard),
             "MAX_CRASH_RETRIES": max_crash_retries,
             "ON_JOB_ERROR": on_job_error,
             "RESOLUTION_SCALE": resolution_scale or 100,
@@ -88,6 +91,21 @@ def build_colab_instructions(
             "SCENE_NAME": scene_name,
             "warnings": warnings,
         }
+        info["QUICK_CONFIG"] = encode_quick_config(
+            {
+                "multi_job_queue": info["MULTI_JOB_QUEUE"],
+                "quality_preset": info["QUALITY_PRESET"],
+                "camera_mode": info["CAMERA_MODE"],
+                "frame_range": info["FRAME_RANGE"],
+                "safety_guard": info["SAFETY_GUARD"],
+                "max_crash_retries": info["MAX_CRASH_RETRIES"],
+                "on_job_error": info["ON_JOB_ERROR"],
+                "resolution_scale": info["RESOLUTION_SCALE"],
+                "custom_samples": info["CUSTOM_SAMPLES"],
+                "scene_name": info["SCENE_NAME"],
+            }
+        )
+        return info
 
     in_spec = parse_target(input_raw, role="input") if input_raw.strip() else None
     out_spec = parse_target(output_raw, role="output") if output_raw.strip() else None
@@ -105,7 +123,7 @@ def build_colab_instructions(
         out_field = "DOWNLOAD_LOKAL"
 
     auto_lbl = sanitize_label(label) if label.strip() else (infer_label_from_input(in_spec) if in_spec else "RenderJob")
-    return {
+    info = {
         "colab_url": COLAB_NOTEBOOK_URL,
         "mode": "single",
         "INPUT_BLEND": in_field,
@@ -115,6 +133,7 @@ def build_colab_instructions(
         "QUALITY_PRESET": preset,
         "CAMERA_MODE": camera_mode,
         "FRAME_RANGE": frame_range,
+        "SAFETY_GUARD": bool(safety_guard),
         "MAX_CRASH_RETRIES": max_crash_retries,
         "ON_JOB_ERROR": on_job_error,
         "RESOLUTION_SCALE": resolution_scale or 100,
@@ -122,6 +141,23 @@ def build_colab_instructions(
         "SCENE_NAME": scene_name,
         "warnings": warnings,
     }
+    info["QUICK_CONFIG"] = encode_quick_config(
+        {
+            "input_blend": info["INPUT_BLEND"],
+            "output_folder": info["OUTPUT_FOLDER"],
+            "job_label": info["JOB_LABEL"],
+            "quality_preset": info["QUALITY_PRESET"],
+            "camera_mode": info["CAMERA_MODE"],
+            "frame_range": info["FRAME_RANGE"],
+            "safety_guard": info["SAFETY_GUARD"],
+            "max_crash_retries": info["MAX_CRASH_RETRIES"],
+            "on_job_error": info["ON_JOB_ERROR"],
+            "resolution_scale": info["RESOLUTION_SCALE"],
+            "custom_samples": info["CUSTOM_SAMPLES"],
+            "scene_name": info["SCENE_NAME"],
+        }
+    )
+    return info
 
 
 def generate_batch_script(jobs: List[JobSpec], shell: str = "bat", post_action: str = "none") -> str:

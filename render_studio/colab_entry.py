@@ -9,7 +9,16 @@ import zipfile
 from dataclasses import replace
 from typing import Any, Dict, List, Optional
 
-from .config import GuardConfig, JobSpec, TargetSpec, parse_frame_range, parse_queue_text, parse_target, sanitize_label
+from .config import (
+    GuardConfig,
+    JobSpec,
+    TargetSpec,
+    decode_quick_config,
+    parse_frame_range,
+    parse_queue_text,
+    parse_target,
+    sanitize_label,
+)
 from .engine import CancelledByUser, run_queue
 from .environment import detect_gpu, is_colab
 from .notifier import NotifierConfig, RemoteNotifier
@@ -69,6 +78,23 @@ def _colab_secret(name: str) -> str:
         return ""
 
 
+def _apply_quick_config(params: Dict[str, Any], quick_config: str) -> Dict[str, Any]:
+    """Merge optional BRS1: quick-config token onto Colab form parameters."""
+    merged = dict(params)
+    token = (quick_config or "").strip()
+    if not token:
+        return merged
+    decoded = decode_quick_config(token)
+    for key, val in decoded.items():
+        if key in ("input_blend", "output_folder", "multi_job_queue"):
+            if val not in (None, ""):
+                merged[key] = val
+        elif val is not None:
+            merged[key] = val
+    print("[QUICK_CONFIG] Setting berhasil dimuat dari kode cepat.", flush=True)
+    return merged
+
+
 def run_from_colab_form(
     input_blend: str = "",
     output_folder: str = "",
@@ -89,10 +115,43 @@ def run_from_colab_form(
     auto_disconnect_when_done: bool = True,
     backup_to_drive_if_local_download: bool = True,
     zip_frames_for_download: bool = False,
+    quick_config: str = "",
 ) -> List[Dict[str, Any]]:
     """Entrypoint called from Blender_Render_Studio.ipynb Colab Form cell."""
     if not is_colab():
         raise RuntimeError("run_from_colab_form() hanya berjalan di dalam Google Colab.")
+
+    merged = _apply_quick_config(
+        {
+            "input_blend": input_blend,
+            "output_folder": output_folder,
+            "job_label": job_label,
+            "multi_job_queue": multi_job_queue,
+            "quality_preset": quality_preset,
+            "camera_mode": camera_mode,
+            "frame_range": frame_range,
+            "safety_guard": safety_guard,
+            "max_crash_retries": max_crash_retries,
+            "on_job_error": on_job_error,
+            "resolution_scale": resolution_scale,
+            "custom_samples": custom_samples,
+            "scene_name": scene_name,
+        },
+        quick_config,
+    )
+    input_blend = str(merged.get("input_blend") or "")
+    output_folder = str(merged.get("output_folder") or "")
+    job_label = str(merged.get("job_label") or "")
+    multi_job_queue = str(merged.get("multi_job_queue") or "")
+    quality_preset = str(merged.get("quality_preset") or "opsi_a_studio")
+    camera_mode = str(merged.get("camera_mode") or "auto")
+    frame_range = str(merged.get("frame_range") or "")
+    safety_guard = bool(merged.get("safety_guard", True))
+    max_crash_retries = int(merged.get("max_crash_retries", 2))
+    on_job_error = str(merged.get("on_job_error") or "skip")
+    resolution_scale = int(merged.get("resolution_scale", 100))
+    custom_samples = int(merged.get("custom_samples", 0))
+    scene_name = str(merged.get("scene_name") or "")
 
     gpu = detect_gpu()
     print(f"GPU_DETECTED={gpu['gpu_name']} ({gpu['memory_total']}) | driver={gpu['driver_version']} | tier={gpu['tier']}", flush=True)

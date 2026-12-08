@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass, field
+import json
 import os
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 PRESETS: Dict[str, Dict[str, object]] = {
@@ -372,3 +374,54 @@ def job_from_dict(data: Dict[str, object], index: int = 1) -> JobSpec:
         custom_samples=cust_samp,
         scene_name=str(data.get("scene_name") or "").strip(),
     )
+
+
+_QUICK_CONFIG_KEYS = (
+    "input_blend",
+    "output_folder",
+    "job_label",
+    "multi_job_queue",
+    "quality_preset",
+    "camera_mode",
+    "frame_range",
+    "resolution_scale",
+    "custom_samples",
+    "scene_name",
+    "safety_guard",
+    "max_crash_retries",
+    "on_job_error",
+)
+
+
+def encode_quick_config(payload: Dict[str, Any]) -> str:
+    """Encode Colab render configuration into a compact single-line BRS1: token."""
+    cleaned: Dict[str, Any] = {}
+    for key in _QUICK_CONFIG_KEYS:
+        if key not in payload:
+            continue
+        val = payload[key]
+        if val is None or val == "":
+            continue
+        cleaned[key] = val
+    raw_json = json.dumps(cleaned, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(raw_json).decode("ascii").rstrip("=")
+    return f"BRS1:{encoded}"
+
+
+def decode_quick_config(token: str) -> Dict[str, Any]:
+    """Decode a BRS1: quick-config token back into normalized Colab config fields."""
+    s = (token or "").strip()
+    if not s.startswith("BRS1:"):
+        raise ValueError("Format QUICK_CONFIG tidak valid: harus diawali dengan 'BRS1:'.")
+    b64 = s[5:].strip()
+    if not b64:
+        raise ValueError("QUICK_CONFIG kosong setelah prefix 'BRS1:'.")
+    pad = "=" * (-len(b64) % 4)
+    try:
+        raw_bytes = base64.urlsafe_b64decode((b64 + pad).encode("ascii"))
+        obj = json.loads(raw_bytes.decode("utf-8"))
+    except Exception as exc:
+        raise ValueError(f"Gagal membaca kode QUICK_CONFIG: {exc}") from exc
+    if not isinstance(obj, dict):
+        raise ValueError("Data QUICK_CONFIG harus berupa objek JSON (dictionary).")
+    return {k: obj[k] for k in _QUICK_CONFIG_KEYS if k in obj}

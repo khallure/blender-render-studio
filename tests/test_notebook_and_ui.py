@@ -9,6 +9,9 @@ import unittest
 import urllib.error
 import urllib.request
 
+from render_studio import __version__
+from render_studio.colab_entry import _apply_quick_config
+from render_studio.config import decode_quick_config, encode_quick_config
 from render_studio.web_ui import create_server
 
 
@@ -28,8 +31,59 @@ class TestNotebookCliAndUi(unittest.TestCase):
             src = "".join(c["source"])
             ast.parse(src)
             if "run_from_colab_form" in src:
+                self.assertIn("QUICK_CONFIG", src)
                 self.assertIn("MAX_CRASH_RETRIES", src)
                 self.assertIn("TELEGRAM_BOT_TOKEN", src)
+
+    def test_quick_config_codec_and_colab_apply(self) -> None:
+        token = encode_quick_config(
+            {
+                "input_blend": "https://drive.google.com/file/d/16aD285MZhBuVrBdJtjNhVJUM8XO_Wney/view",
+                "output_folder": "https://drive.google.com/drive/folders/1D_O_KoRejpA2H-qAKZgQeKgXvUrN-fTj",
+                "job_label": "MasterScene",
+                "quality_preset": "ultra_final",
+                "camera_mode": "active_only",
+                "frame_range": "10..20",
+                "resolution_scale": 75,
+                "custom_samples": 64,
+                "scene_name": "Main",
+                "safety_guard": False,
+                "max_crash_retries": 4,
+                "on_job_error": "stop",
+                "ignored_unknown_key": "should_drop",
+            }
+        )
+        self.assertTrue(token.startswith("BRS1:"))
+        decoded = decode_quick_config(token)
+        self.assertNotIn("ignored_unknown_key", decoded)
+        self.assertEqual(decoded["quality_preset"], "ultra_final")
+        self.assertEqual(decoded["resolution_scale"], 75)
+        self.assertFalse(decoded["safety_guard"])
+
+        with self.assertRaises(ValueError):
+            decode_quick_config("INVALID:123")
+
+        defaults = {
+            "input_blend": "",
+            "output_folder": "",
+            "job_label": "",
+            "multi_job_queue": "",
+            "quality_preset": "opsi_a_studio",
+            "camera_mode": "auto",
+            "frame_range": "",
+            "safety_guard": True,
+            "max_crash_retries": 2,
+            "on_job_error": "skip",
+            "resolution_scale": 100,
+            "custom_samples": 0,
+            "scene_name": "",
+        }
+        applied = _apply_quick_config(defaults, token)
+        self.assertEqual(applied["job_label"], "MasterScene")
+        self.assertEqual(applied["quality_preset"], "ultra_final")
+        self.assertEqual(applied["camera_mode"], "active_only")
+        self.assertEqual(applied["custom_samples"], 64)
+        self.assertEqual(applied["on_job_error"], "stop")
 
     def test_web_ui_v2_endpoints_and_lan_pin_gate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -43,6 +97,10 @@ class TestNotebookCliAndUi(unittest.TestCase):
                     self.assertEqual(r.status, 200)
                     html = r.read().decode("utf-8")
                     self.assertIn("Blender Render Studio", html)
+                    self.assertIn("#1e1e1e", html)
+                    self.assertIn("display: none !important", html)
+                    self.assertIn("Opsi Lanjutan", html)
+                    self.assertIn("Unduh .ipynb", html)
 
                 for ep in ("/api/doctor", "/api/hardware", "/api/status", "/api/session", "/api/history", "/api/notifier"):
                     with urllib.request.urlopen(f"http://127.0.0.1:{port}{ep}", timeout=5) as r:
@@ -103,14 +161,15 @@ class TestNotebookCliAndUi(unittest.TestCase):
                     self.assertEqual(ex["filename"], "render_queue.bat")
                     self.assertIn("SetSuspendState", ex["content"])
 
-                # Test colab-config
+                # Test colab-config + QUICK_CONFIG
                 req = urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/colab-config",
                     data=json.dumps(
                         {
                             "input": "https://drive.google.com/file/d/19_597xpREeG7FmxXLuD-5s13fCOMkbf6/view",
                             "output": "https://drive.google.com/drive/folders/1D_O_KoRejpA2H-qAKZgQeKgXvUrN-fTj",
-                            "preset": "opsi_a_studio",
+                            "preset": "ultra_final",
+                            "resolution_scale": 80,
                         }
                     ).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
@@ -121,6 +180,52 @@ class TestNotebookCliAndUi(unittest.TestCase):
                     cd = json.loads(r.read().decode("utf-8"))
                     self.assertIn("colab.research.google.com", cd["colab_url"])
                     self.assertEqual(cd["INPUT_BLEND"], "https://drive.google.com/file/d/19_597xpREeG7FmxXLuD-5s13fCOMkbf6/view")
+                    self.assertTrue(cd["QUICK_CONFIG"].startswith("BRS1:"))
+                    dec = decode_quick_config(cd["QUICK_CONFIG"])
+                    self.assertEqual(dec["quality_preset"], "ultra_final")
+                    self.assertEqual(dec["resolution_scale"], 80)
+
+                # Test colab-notebook prefilled .ipynb export
+                nb_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/colab-notebook",
+                    data=json.dumps(
+                        {
+                            "input": "https://drive.google.com/file/d/19_597xpREeG7FmxXLuD-5s13fCOMkbf6/view",
+                            "output": "https://drive.google.com/drive/folders/1D_O_KoRejpA2H-qAKZgQeKgXvUrN-fTj",
+                            "label": "IstanaScene",
+                            "preset": "ultra_final",
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(nb_req, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    nd = json.loads(r.read().decode("utf-8"))
+                    self.assertEqual(nd["filename"], "Blender_Render_Studio_IstanaScene.ipynb")
+                    nb_obj = json.loads(nd["content"])
+                    self.assertEqual(nb_obj["nbformat"], 4)
+                    code_cells = [c for c in nb_obj["cells"] if c["cell_type"] == "code"]
+                    for c in code_cells:
+                        src = "".join(c["source"])
+                        ast.parse(src)
+                    c1_src = "".join(code_cells[0]["source"])
+                    self.assertIn("19_597xpREeG7FmxXLuD-5s13fCOMkbf6", c1_src)
+                    self.assertIn("1D_O_KoRejpA2H-qAKZgQeKgXvUrN-fTj", c1_src)
+                    self.assertIn('QUALITY_PRESET = "ultra_final"', c1_src)
+
+                # Test open-folder safe rejection for missing path and Drive URL
+                for bad_path in (os.path.join(tmp, "tidak_ada"), "https://drive.google.com/drive/folders/1D_O_KoRejpA2H-qAKZgQeKgXvUrN-fTj"):
+                    of_req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/open-folder",
+                        data=json.dumps({"path": bad_path}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as octx:
+                        urllib.request.urlopen(of_req, timeout=5)
+                    self.assertEqual(octx.exception.code, 400)
+                    octx.exception.close()
             finally:
                 srv.shutdown()
                 srv.server_close()
@@ -142,7 +247,7 @@ class TestNotebookCliAndUi(unittest.TestCase):
                 )
                 with urllib.request.urlopen(authed, timeout=5) as r:
                     self.assertEqual(r.status, 200)
-                    self.assertEqual(json.loads(r.read().decode("utf-8"))["version"], "2.0.0")
+                    self.assertEqual(json.loads(r.read().decode("utf-8"))["version"], __version__)
             finally:
                 lan_srv.shutdown()
                 lan_srv.server_close()

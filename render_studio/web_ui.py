@@ -23,7 +23,6 @@ from .config import (
     JobSpec,
     infer_label_from_input,
     job_from_dict,
-    job_to_dict,
     parse_frame_range,
     parse_queue_text,
     parse_target,
@@ -36,6 +35,7 @@ from .environment import (
     run_doctor,
     scan_blend_folder,
 )
+from .notebook_builder import build_notebook
 from .notifier import NotifierConfig, RemoteNotifier
 from .session import SessionStore
 
@@ -47,21 +47,51 @@ _PIN_LOGIN_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Blender Render Studio — PIN LAN</title>
 <style>
-  body { background:#0f131a; color:#eef2f7; font-family:"Segoe UI",system-ui,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; padding:20px; }
-  .box { background:#171d27; border:1px solid #2c374b; border-radius:14px; padding:24px; max-width:380px; width:100%; }
-  h2 { margin-top:0; font-size:20px; }
-  input { width:100%; box-sizing:border-box; padding:12px; border-radius:9px; border:1px solid #2c374b; background:#0f131a; color:#fff; font-size:18px; letter-spacing:4px; text-align:center; margin:12px 0; }
-  button { width:100%; padding:12px; border-radius:9px; border:0; background:#ff8a3d; color:#141414; font-weight:700; font-size:15px; cursor:pointer; }
-  .err { color:#ff5c6c; font-size:13px; margin-bottom:8px; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px; min-height: 100vh;
+    background: #161616; color: #e0e0e0;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .box {
+    background: #1e1e1e; border: 1px solid #323232; border-radius: 6px;
+    padding: 22px; max-width: 360px; width: 100%;
+  }
+  .badge {
+    display: inline-block; padding: 2px 7px; border-radius: 3px;
+    background: #262626; border: 1px solid #484848;
+    font-size: 10px; font-weight: 700; letter-spacing: 0.8px; color: #e0e0e0;
+    margin-bottom: 10px;
+  }
+  h2 { margin: 0 0 6px 0; font-size: 16px; font-weight: 600; }
+  p { margin: 0 0 14px 0; color: #9a9a9a; font-size: 12.5px; line-height: 1.45; }
+  input {
+    width: 100%; padding: 10px 12px; border-radius: 4px;
+    border: 1px solid #323232; background: #141414; color: #e0e0e0;
+    font-size: 16px; letter-spacing: 4px; text-align: center;
+    margin-bottom: 12px; outline: none;
+  }
+  input:focus { border-color: #2d8ceb; }
+  button {
+    width: 100%; padding: 9px 12px; border-radius: 4px; border: 0;
+    background: #2d8ceb; color: #ffffff; font-weight: 600; font-size: 13px; cursor: pointer;
+  }
+  button:hover { background: #3b99f5; }
+  .err {
+    background: rgba(212, 91, 91, 0.14); border: 1px solid rgba(212, 91, 91, 0.45);
+    color: #f0a1a1; border-radius: 4px; padding: 7px 10px; font-size: 12px; margin-bottom: 10px;
+  }
 </style>
 </head>
 <body>
   <form class="box" method="GET" action="/">
-    <h2>Blender Render Studio LAN</h2>
-    <p style="color:#98a6bc;font-size:13px;">Masukkan 4 digit PIN yang tampil di layar PC untuk membuka dashboard.</p>
+    <span class="badge">BRS LAN</span>
+    <h2>Blender Render Studio</h2>
+    <p>Masukkan 4 digit PIN yang tampil di layar PC untuk membuka panel render.</p>
     __ERR__
-    <input name="pin" type="password" inputmode="numeric" maxlength="12" placeholder="PIN" autofocus required />
-    <button type="submit">Masuk Dashboard</button>
+    <input name="pin" type="password" inputmode="numeric" maxlength="12" placeholder="••••" autofocus required />
+    <button type="submit">Buka Render Queue</button>
   </form>
 </body>
 </html>
@@ -73,232 +103,469 @@ _HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Blender Render Studio v2.0</title>
+<title>Blender Render Studio v__VER__</title>
 <style>
   :root {
-    --bg: #0e1218;
-    --panel: #161c26;
-    --panel2: #1e2736;
-    --border: #2b374b;
-    --text: #eef2f7;
-    --muted: #98a6bc;
-    --accent: #ff8a3d;
-    --blue: #4ea1ff;
-    --green: #2ecc71;
-    --warn: #f5b041;
-    --red: #ff5c6c;
+    --bg: #161616;
+    --surface: #1e1e1e;
+    --surface-2: #262626;
+    --surface-3: #303030;
+    --input: #141414;
+    --border: #323232;
+    --border-strong: #484848;
+    --text: #e0e0e0;
+    --text-dim: #9a9a9a;
+    --text-muted: #6e6e6e;
+    --accent: #2d8ceb;
+    --accent-hover: #3b99f5;
+    --ok: #5ab568;
+    --warn: #d4a243;
+    --err: #d45b5b;
   }
   * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
   body {
-    margin: 0; padding: 20px;
-    background: var(--bg); color: var(--text);
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-    line-height: 1.45;
+    font-size: 12.5px;
+    line-height: 1.4;
+    padding: 12px 16px 24px;
   }
-  .wrap { max-width: 1120px; margin: 0 auto; }
-  .header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
-  h1 { margin: 0; font-size: 23px; font-weight: 700; }
-  .pills { display: flex; gap: 8px; flex-wrap: wrap; }
-  .pill { background: var(--panel2); border: 1px solid var(--border); padding: 6px 12px; border-radius: 999px; font-size: 12px; color: var(--muted); }
-  .pill-ok { border-color: rgba(46,204,113,0.5); color: #9cf3bf; background: rgba(46,204,113,0.1); }
-  .pill-bad { border-color: rgba(255,92,108,0.5); color: #ffb3bc; background: rgba(255,92,108,0.1); }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
-  .split { display: grid; grid-template-columns: 1.25fr 0.75fr; gap: 14px; }
-  @media (max-width: 820px) { .grid2, .grid3, .split { grid-template-columns: 1fr; } }
-  label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }
-  input, select, textarea {
-    width: 100%; background: var(--bg); color: var(--text);
-    border: 1px solid var(--border); border-radius: 8px;
-    padding: 8px 10px; font-size: 13px; font-family: inherit;
+  .hidden { display: none !important; }
+  .num { font-variant-numeric: tabular-nums; }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+
+  /* Top Application Bar */
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px 12px; margin-bottom: 10px;
   }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 9px; }
+  .brand-mark {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 3px 7px; border-radius: 4px;
+    background: var(--surface-2); border: 1px solid var(--border-strong);
+    color: var(--text); font-size: 11px; font-weight: 700; letter-spacing: 0.6px;
+  }
+  .brand-title { font-size: 14px; font-weight: 600; margin: 0; color: var(--text); }
+  .ver-tag { font-size: 11px; color: var(--text-muted); margin-left: 2px; font-weight: 500; }
+
+  .mode-tabs {
+    display: inline-flex; background: var(--input); border: 1px solid var(--border);
+    border-radius: 4px; padding: 2px; gap: 2px;
+  }
+  .mode-tab {
+    border: 0; background: transparent; color: var(--text-dim);
+    padding: 5px 12px; border-radius: 3px; cursor: pointer;
+    font-size: 12px; font-weight: 600; transition: background .12s, color .12s;
+  }
+  .mode-tab:hover { color: var(--text); background: var(--surface-2); }
+  .mode-tab.active { background: var(--accent); color: #ffffff; }
+
+  .top-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    background: var(--input); border: 1px solid var(--border);
+    border-radius: 4px; padding: 4px 8px;
+    font-size: 11.5px; color: var(--text-dim); white-space: nowrap;
+  }
+  .chip-ok { border-color: rgba(90, 181, 104, 0.45); color: #a7deb0; }
+
+  /* Notices & Banners */
+  .notice {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--warn);
+    border-radius: 4px; padding: 7px 10px; margin-bottom: 10px;
+    font-size: 12px; color: var(--text-dim);
+  }
+  .notice-info { border-left-color: var(--accent); color: var(--text); }
+  .notice-warn { border-left-color: var(--warn); color: #e2c88d; }
+  .notice-close {
+    background: transparent; border: 0; color: var(--text-muted);
+    cursor: pointer; font-size: 14px; line-height: 1; padding: 2px 4px;
+  }
+  .notice-close:hover { color: var(--text); }
+
+  /* Panels (After Effects style) */
+  .panel {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+    margin-bottom: 10px; overflow: visible;
+  }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    background: var(--surface-2); border-bottom: 1px solid var(--border);
+    padding: 7px 12px; border-radius: 5px 5px 0 0;
+  }
+  .panel-title { font-size: 12px; font-weight: 600; letter-spacing: 0.2px; color: var(--text); }
+  .panel-body { padding: 10px 12px; }
+
+  /* Buttons & Inputs */
+  .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .nowrap { flex-wrap: nowrap; }
   .btn {
-    border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; cursor: pointer;
-    font-size: 13px; font-weight: 600; color: var(--text); background: var(--panel2);
-    transition: opacity .15s;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    background: var(--surface-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 4px;
+    padding: 6px 10px; font-size: 12px; font-weight: 600; font-family: inherit;
+    cursor: pointer; text-decoration: none; white-space: nowrap;
+    transition: background .12s, border-color .12s;
   }
-  .btn:hover { opacity: .9; }
-  .btn:disabled { opacity: .45; cursor: not-allowed; }
-  .btn-sm { padding: 5px 9px; font-size: 12px; }
-  .btn-primary { background: var(--accent); color: #141414; border-color: transparent; }
-  .btn-blue { background: var(--blue); color: #0c1420; border-color: transparent; }
-  .btn-warn { background: var(--warn); color: #1a1204; border-color: transparent; }
-  .btn-danger { background: var(--red); color: #fff; border-color: transparent; }
-  .btn-green { background: var(--green); color: #07190e; border-color: transparent; }
-  .job-card {
-    background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
-    padding: 12px; margin-bottom: 10px;
+  .btn:hover:not(:disabled) { background: var(--surface-3); border-color: var(--border-strong); }
+  .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+  .btn-sm { padding: 4px 8px; font-size: 11.5px; }
+  .btn-xs { padding: 3px 6px; font-size: 11px; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn-warn { background: #3a301d; border-color: rgba(212, 162, 67, 0.5); color: #f0cf8b; }
+  .btn-warn:hover:not(:disabled) { background: #483b22; }
+  .btn-ok { background: #1e3522; border-color: rgba(90, 181, 104, 0.5); color: #a7deb0; }
+  .btn-ok:hover:not(:disabled) { background: #26422b; }
+  .btn-danger { background: #382020; border-color: rgba(212, 91, 91, 0.5); color: #f0a1a1; }
+  .btn-danger:hover:not(:disabled) { background: #492828; }
+  .btn-ghost { background: transparent; border-color: transparent; color: var(--text-dim); }
+  .btn-ghost:hover:not(:disabled) { background: var(--surface-2); border-color: var(--border); color: var(--text); }
+
+  label.field-label {
+    display: block; font-size: 11px; font-weight: 600; color: var(--text-dim);
+    margin-bottom: 4px;
   }
-  .job-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-  .progress-bar { width: 100%; height: 11px; background: var(--bg); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); margin: 8px 0; }
-  .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--green)); transition: width .3s; }
-  pre {
-    background: #090c11; border: 1px solid var(--border); border-radius: 10px;
-    padding: 10px; max-height: 220px; overflow: auto; font-size: 12px; margin: 8px 0 0 0;
-    white-space: pre-wrap; word-break: break-word;
+  input[type="text"], input:not([type]), input[type="number"], input[type="password"], select, textarea {
+    width: 100%; background: var(--input); color: var(--text);
+    border: 1px solid var(--border); border-radius: 4px;
+    padding: 5px 8px; font-size: 12px; font-family: inherit; outline: none;
+    transition: border-color .12s;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+  input[type="checkbox"] { width: auto; accent-color: var(--accent); cursor: pointer; margin: 0; }
+  .check-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-dim); cursor: pointer; }
+
+  /* Dropdown Menus */
+  .dropdown { position: relative; display: inline-block; }
+  .dropdown-menu {
+    position: absolute; right: 0; top: calc(100% + 4px); z-index: 40;
+    min-width: 185px; background: var(--surface-2); border: 1px solid var(--border-strong);
+    border-radius: 4px; padding: 4px; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+  }
+  .dropdown-menu.left { right: auto; left: 0; }
+  .dropdown-item {
+    display: block; width: 100%; text-align: left;
+    background: transparent; border: 0; color: var(--text);
+    padding: 6px 9px; border-radius: 3px; font-size: 12px; cursor: pointer; font-family: inherit;
+  }
+  .dropdown-item:hover { background: var(--accent); color: #ffffff; }
+  .popover-card {
+    position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 40;
+    min-width: 245px; background: var(--surface-2); border: 1px solid var(--border-strong);
+    border-radius: 5px; padding: 10px; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+
+  /* Job Items */
+  .job-row {
+    background: #191919; border: 1px solid var(--border); border-radius: 5px;
+    padding: 9px 10px; margin-bottom: 8px;
+  }
+  .job-row.disabled { opacity: 0.55; }
+  .job-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap; margin-bottom: 8px;
+  }
+  .job-idx { font-size: 12px; font-weight: 700; color: var(--text-dim); min-width: 22px; }
+  .job-label-input { width: 160px !important; padding: 3px 7px !important; font-weight: 600; }
+  .status-dot { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-dim); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); display: inline-block; }
+  .dot-ok { background: var(--ok); }
+  .dot-bad { background: var(--warn); }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .grid-adv { display: grid; grid-template-columns: 1.1fr 1fr 0.6fr 0.6fr 0.9fr 0.6fr; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+  .split { display: grid; grid-template-columns: 1.25fr 0.75fr; gap: 10px; }
+  @media (max-width: 900px) {
+    .grid2, .split, .grid-adv { grid-template-columns: 1fr; }
+  }
+
+  .job-subbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    margin-top: 8px; padding-top: 8px; border-top: 1px solid #282828;
+  }
+  .adv-summary { font-size: 11px; color: var(--text-muted); }
+
+  /* Queue Footer Control Bar */
+  .queue-footer {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+    margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
+  }
+
+  /* Colab Integration Panel */
+  .quick-box {
+    display: flex; align-items: center; gap: 8px;
+    background: #121212; border: 1px solid var(--border); border-radius: 4px;
+    padding: 6px 8px; margin-top: 6px;
+  }
+  .quick-code {
+    flex: 1; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  /* Progress & Console HUD */
+  .hud-grid {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 8px;
+  }
+  .hud-cell {
+    background: #141414; border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px;
+  }
+  .hud-k { font-size: 10.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.4px; }
+  .hud-v { font-size: 13px; font-weight: 600; color: var(--text); margin-top: 2px; }
+  .progress-track {
+    width: 100%; height: 5px; background: #121212; border: 1px solid var(--border);
+    border-radius: 3px; overflow: hidden; margin-bottom: 8px;
+  }
+  .progress-fill {
+    height: 100%; width: 0%; background: var(--accent); transition: width .25s ease;
+  }
+  pre.console {
+    margin: 0; background: #121212; border: 1px solid var(--border); border-radius: 4px;
+    padding: 8px 10px; max-height: 210px; min-height: 140px; overflow: auto;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.5px;
+    color: #cfcfcf; white-space: pre-wrap; word-break: break-word;
   }
   .preview-box {
-    background: #090c11; border: 1px solid var(--border); border-radius: 10px;
-    min-height: 190px; display: flex; align-items: center; justify-content: center; overflow: hidden;
+    background: #121212; border: 1px solid var(--border); border-radius: 4px;
+    min-height: 224px; height: calc(100% - 2px);
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
   }
-  .preview-box img { max-width: 100%; max-height: 240px; object-fit: contain; display: block; }
-  .warn { background: rgba(245, 176, 65, 0.12); border: 1px solid rgba(245, 176, 65, 0.4); padding: 10px 12px; border-radius: 10px; font-size: 13px; color: #ffdca1; margin-bottom: 12px; }
-  .banner { background: rgba(78, 161, 255, 0.12); border: 1px solid rgba(78, 161, 255, 0.45); padding: 10px 12px; border-radius: 10px; font-size: 13px; color: #cce4ff; margin-bottom: 12px; }
-  .muted { color: var(--muted); font-size: 12px; }
-  .hidden { display: none; }
-  details summary { cursor: pointer; font-weight: 600; font-size: 14px; }
-  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+  .preview-box img { max-width: 100%; max-height: 260px; object-fit: contain; display: block; }
+
+  /* Collapsible Drawers */
+  details.drawer {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 6px; margin-bottom: 10px;
+  }
+  details.drawer summary {
+    list-style: none; cursor: pointer;
+    background: var(--surface-2); padding: 8px 12px; font-size: 12px; font-weight: 600;
+    border-radius: 5px; display: flex; align-items: center; justify-content: space-between;
+  }
+  details.drawer[open] summary { border-bottom: 1px solid var(--border); border-radius: 5px 5px 0 0; }
+  .drawer-body { padding: 10px 12px; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+  @media (max-width: 820px) { .grid3, .hud-grid { grid-template-columns: 1fr 1fr; } }
+
+  table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); }
+  th { color: var(--text-dim); font-weight: 600; }
+  .dim { color: var(--text-dim); font-size: 11.5px; }
+  .muted { color: var(--text-muted); font-size: 11.5px; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="header">
-    <div>
-      <h1>Blender Render Studio <span class="muted">v__VER__</span></h1>
-      <div class="muted">Pilih file .blend + folder tujuan (Lokal atau Google Drive), atur antrean visual, render aman di PC atau Google Colab GPU.</div>
+  <!-- Top Application Bar -->
+  <div class="topbar">
+    <div class="brand">
+      <span class="brand-mark">BRS</span>
+      <h1 class="brand-title">Blender Render Studio <span class="ver-tag">v__VER__</span></h1>
     </div>
-    <div class="pills">
-      <div id="envBadge" class="pill">Memeriksa PC...</div>
-      <div id="hwBadge" class="pill">Hardware: -</div>
+
+    <div class="mode-tabs" role="tablist" aria-label="Target Compute">
+      <button id="tabLocal" class="mode-tab active" type="button" onclick="setMode('local')">Render di PC</button>
+      <button id="tabColab" class="mode-tab" type="button" onclick="setMode('colab')">Google Colab GPU</button>
+    </div>
+
+    <div class="top-right">
+      <span id="envBadge" class="chip num">Memeriksa PC...</span>
+      <span id="hwBadge" class="chip num">GPU -</span>
       __LAN_PILL__
+      <button class="btn btn-sm" type="button" onclick="toggleDrawer('drawerNotifier')">Notifikasi HP</button>
+      <button class="btn btn-sm" type="button" onclick="toggleDrawer('drawerHistory')">Riwayat</button>
     </div>
   </div>
 
-  <div id="envWarn" class="warn hidden"></div>
+  <!-- Slim Dismissible Environment Notice -->
+  <div id="envWarn" class="notice notice-warn hidden">
+    <span id="envWarnText"></span>
+    <button class="notice-close" type="button" title="Tutup pesan" onclick="document.getElementById('envWarn').classList.add('hidden')">×</button>
+  </div>
 
-  <div id="recoveryBanner" class="banner hidden">
-    <div class="row" style="justify-content:space-between;">
-      <span id="recoveryText">Ada sesi render sebelumnya yang belum selesai.</span>
-      <div class="row">
-        <button class="btn btn-sm btn-blue" type="button" onclick="restoreSession()">Muat &amp; Lanjutkan Antrean</button>
-        <button class="btn btn-sm" type="button" onclick="dismissSession()">Abaikan</button>
-      </div>
+  <!-- Session Recovery Banner -->
+  <div id="recoveryBanner" class="notice notice-info hidden">
+    <span id="recoveryText">Ada sesi render sebelumnya yang belum selesai.</span>
+    <div class="row">
+      <button class="btn btn-sm btn-primary" type="button" onclick="restoreSession()">Muat &amp; Lanjutkan</button>
+      <button class="btn btn-sm" type="button" onclick="dismissSession()">Abaikan</button>
     </div>
   </div>
 
-  <div class="card">
-    <div class="row" style="justify-content:space-between; margin-bottom:10px;">
-      <div>
-        <strong>1. Antrean Render Visual</strong>
-        <span id="queueSummary" class="muted" style="margin-left:8px;">0 job aktif</span>
+  <!-- Main Render Queue Panel -->
+  <div class="panel">
+    <div class="panel-head">
+      <div class="row">
+        <span class="panel-title">Render Queue</span>
+        <span id="queueSummary" class="dim">0 job aktif</span>
       </div>
       <div class="row">
-        <button class="btn btn-sm btn-primary" type="button" onclick="addEmptyJob()">+ Tambah Job</button>
-        <button class="btn btn-sm" type="button" onclick="importFolderBlends()">+ Import 1 Folder .blend</button>
-        <button class="btn btn-sm" type="button" onclick="loadJsonFile()">Muat .JSON</button>
-        <button class="btn btn-sm" type="button" onclick="saveJsonFile()">Simpan .JSON</button>
-        <button class="btn btn-sm" type="button" onclick="exportBatchScript('bat')">Ekspor .BAT</button>
-        <button class="btn btn-sm" type="button" onclick="exportBatchScript('sh')">Ekspor .SH</button>
-      </div>
-    </div>
-
-    <div id="jobsList"></div>
-
-    <div class="row" style="justify-content:space-between; margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
-      <div class="row">
-        <label style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer;">
-          <input type="checkbox" id="guardEnabled" checked style="width:auto;" /> Safety Guard
-        </label>
-        <label style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer;">
-          <input type="checkbox" id="allowCpu" style="width:auto;" /> Fallback CPU
-        </label>
-        <label style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer;">
-          <input type="checkbox" id="chimeEnabled" checked style="width:auto;" /> Bunyi Selesai
-        </label>
-        <div class="row nowrap">
-          <span class="muted">Jika Error:</span>
-          <select id="onErrorPolicy" style="width:auto;padding:5px 8px;">
-            <option value="skip">Skip &amp; Lanjut Job Berikutnya</option>
-            <option value="stop">Hentikan Semua Antrean</option>
-          </select>
-        </div>
-        <div class="row nowrap">
-          <span class="muted">Setelah Selesai:</span>
-          <select id="postAction" style="width:auto;padding:5px 8px;">
-            <option value="none">Biarkan PC Nyala</option>
-            <option value="sleep">Sleep PC</option>
-            <option value="hibernate">Hibernate PC</option>
-            <option value="shutdown">Shutdown PC (60 dtk)</option>
-          </select>
+        <button class="btn btn-sm" type="button" onclick="addEmptyJob()">+ Tambah Job</button>
+        <button class="btn btn-sm" type="button" onclick="importFolderBlends()">+ Import Folder</button>
+        <div class="dropdown">
+          <button class="btn btn-sm" type="button" onclick="toggleMenu('fileMenu', event)">File &amp; Ekspor ▾</button>
+          <div id="fileMenu" class="dropdown-menu hidden">
+            <button class="dropdown-item" type="button" onclick="closeMenus(); loadJsonFile()">Muat Antrean (.JSON)</button>
+            <button class="dropdown-item" type="button" onclick="closeMenus(); saveJsonFile()">Simpan Antrean (.JSON)</button>
+            <button class="dropdown-item" type="button" onclick="closeMenus(); exportBatchScript('bat')">Ekspor Script (.BAT)</button>
+            <button class="dropdown-item" type="button" onclick="closeMenus(); exportBatchScript('sh')">Ekspor Script (.SH)</button>
+          </div>
         </div>
       </div>
-      <div class="row">
-        <button id="btnLocal" class="btn btn-primary" type="button" onclick="startLocal()">Render di PC (Lokal)</button>
-        <button id="btnPause" class="btn btn-warn hidden" type="button" onclick="pauseLocal()">Pause (Tunggu Frame)</button>
-        <button id="btnResume" class="btn btn-green hidden" type="button" onclick="resumeLocal()">Resume</button>
-        <button id="btnStop" class="btn btn-danger hidden" type="button" onclick="stopLocal()">Stop</button>
-        <button id="btnColab" class="btn btn-blue" type="button" onclick="prepColab()">Kirim ke Colab GPU</button>
-      </div>
     </div>
-  </div>
 
-  <div id="colabBox" class="card hidden">
-    <div class="row" style="justify-content:space-between;">
-      <strong>Siap Jalankan di Google Colab GPU (G4 / L4 / T4)</strong>
-      <a id="colabOpenLink" class="btn btn-blue btn-sm" target="_blank" rel="noopener" style="text-decoration:none;">Buka Colab 1-Klik</a>
-    </div>
-    <div id="colabWarn" class="warn hidden" style="margin-top:8px;"></div>
-    <pre id="colabFields"></pre>
-  </div>
+    <div class="panel-body">
+      <div id="jobsList"></div>
 
-  <div class="split">
-    <div class="card">
-      <div class="row" style="justify-content:space-between;">
-        <strong>2. Progress &amp; Log Live</strong>
+      <div class="queue-footer">
         <div class="row">
-          <span id="statusText" class="muted">IDLE</span>
-          <a class="btn btn-sm" href="/api/logs.txt" style="text-decoration:none;">Unduh Log .TXT</a>
+          <label class="check-label" title="Cek tekstur hilang, compositor, dan frame sampel sebelum render penuh">
+            <input type="checkbox" id="guardEnabled" checked onchange="saveUiPrefs()" /> Safety Guard
+          </label>
+          <div id="postActionWrap" class="row nowrap">
+            <span class="dim">Setelah Selesai:</span>
+            <select id="postAction" style="width:auto;" onchange="saveUiPrefs()">
+              <option value="none">Biarkan PC Nyala</option>
+              <option value="sleep">Sleep PC</option>
+              <option value="hibernate">Hibernate PC</option>
+              <option value="shutdown">Shutdown PC (60 dtk)</option>
+            </select>
+          </div>
+          <div class="dropdown">
+            <button class="btn btn-sm" type="button" onclick="toggleMenu('settingsPopover', event)">Pengaturan ▾</button>
+            <div id="settingsPopover" class="popover-card hidden" onclick="event.stopPropagation()">
+              <label class="check-label"><input type="checkbox" id="allowCpu" onchange="saveUiPrefs()" /> Izinkan Fallback CPU</label>
+              <label class="check-label"><input type="checkbox" id="chimeEnabled" checked onchange="saveUiPrefs()" /> Bunyi saat Selesai</label>
+              <div>
+                <label class="field-label">Jika Job Error (Batch)</label>
+                <select id="onErrorPolicy" onchange="saveUiPrefs()">
+                  <option value="skip">Skip &amp; Lanjut Job Berikutnya</option>
+                  <option value="stop">Hentikan Semua Antrean</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="pcActions" class="row">
+          <button id="btnLocal" class="btn btn-primary" type="button" onclick="startLocal()">Mulai Render</button>
+          <button id="btnPause" class="btn btn-warn hidden" type="button" onclick="pauseLocal()">Pause</button>
+          <button id="btnResume" class="btn btn-ok hidden" type="button" onclick="resumeLocal()">Resume</button>
+          <button id="btnStop" class="btn btn-danger hidden" type="button" onclick="stopLocal()">Stop</button>
+        </div>
+
+        <div id="colabActions" class="row hidden">
+          <button class="btn btn-primary" type="button" onclick="prepColab(true)">Salin Kode 1-Baris</button>
+          <button class="btn" type="button" onclick="downloadColabNotebook()">Unduh .ipynb Siap Pakai</button>
+          <a id="colabDirectLink" class="btn" href="__COLAB_URL__" target="_blank" rel="noopener">Buka Colab ↗</a>
         </div>
       </div>
-      <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
-      <div id="progressMeta" class="muted">Belum ada render berjalan.</div>
-      <pre id="logBox">(Log render akan muncul di sini)</pre>
+    </div>
+  </div>
+
+  <!-- Colab 1-Click Transfer Panel -->
+  <div id="colabBox" class="panel hidden">
+    <div class="panel-head">
+      <span class="panel-title">Transfer Setting ke Google Colab GPU (G4 / L4 / T4)</span>
+      <div class="row">
+        <a id="colabOpenLink" class="btn btn-sm btn-primary" href="__COLAB_URL__" target="_blank" rel="noopener">Buka Colab ↗</a>
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="dim">
+        Cara tercepat agar setting Web UI langsung terbawa: klik <strong>Salin Kode 1-Baris</strong> lalu tempel di kolom <code>QUICK_CONFIG</code> pada Colab, atau klik <strong>Unduh .ipynb Siap Pakai</strong> untuk langsung dijalankan di Colab.
+      </div>
+      <div id="colabWarn" class="notice notice-warn hidden" style="margin-top:8px; margin-bottom:4px;"></div>
+      <div id="colabQuickWrap" class="quick-box hidden">
+        <span id="colabQuickCode" class="quick-code"></span>
+        <button id="btnCopyQuick" class="btn btn-sm btn-primary" type="button" onclick="copyQuickCode()">Salin</button>
+      </div>
+      <details style="margin-top:8px;">
+        <summary class="dim" style="cursor:pointer;">Lihat Detail Parameter Colab</summary>
+        <pre id="colabFields" class="console" style="margin-top:6px; min-height:60px;"></pre>
+      </details>
+    </div>
+  </div>
+
+  <!-- Bottom Split: Status & Log + Live Preview -->
+  <div class="split">
+    <div class="panel">
+      <div class="panel-head">
+        <div class="row">
+          <span class="panel-title">Status &amp; Log</span>
+          <span id="statusText" class="chip num">IDLE</span>
+        </div>
+        <a class="btn btn-xs" href="/api/logs.txt">Unduh Log</a>
+      </div>
+      <div class="panel-body">
+        <div class="hud-grid num">
+          <div class="hud-cell"><div class="hud-k">Progress</div><div id="hudPct" class="hud-v">0%</div></div>
+          <div class="hud-cell"><div class="hud-k">Frame</div><div id="hudFrames" class="hud-v">0 / 0</div></div>
+          <div class="hud-cell"><div class="hud-k">Terakhir</div><div id="hudLast" class="hud-v">-</div></div>
+          <div class="hud-cell"><div class="hud-k">ETA</div><div id="hudEta" class="hud-v">-</div></div>
+        </div>
+        <div class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
+        <div id="progressMeta" class="muted" style="margin-bottom:6px;">Siap.</div>
+        <pre id="logBox" class="console">(Belum ada log render)</pre>
+      </div>
     </div>
 
-    <div class="card">
-      <div class="row" style="justify-content:space-between; margin-bottom:8px;">
-        <strong>3. Live Preview Frame</strong>
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Live Preview</span>
         <span id="previewMeta" class="muted">-</span>
       </div>
-      <div class="preview-box">
-        <img id="previewImg" class="hidden" alt="Preview Render" />
-        <span id="previewEmpty" class="muted">Belum ada gambar preview.</span>
+      <div class="panel-body">
+        <div class="preview-box">
+          <img id="previewImg" class="hidden" alt="Preview Render" />
+          <span id="previewEmpty" class="muted">Belum ada gambar preview</span>
+        </div>
       </div>
     </div>
   </div>
 
-  <div class="card">
-    <details>
-      <summary>4. Notifikasi &amp; Kontrol HP (Telegram Bot + Discord Webhook)</summary>
-      <p class="muted" style="margin:8px 0;">Opsional. Bisa pantau &amp; kontrol render dari HP via Telegram (<code>/status</code>, <code>/preview</code>, <code>/pause</code>, <code>/resume</code>, <code>/stop</code>). Tersimpan lokal di <code>~/.blender-render-studio/notifier.json</code>.</p>
+  <!-- Drawer: Telegram / Discord Notifier -->
+  <details id="drawerNotifier" class="drawer">
+    <summary>
+      <span>Notifikasi &amp; Kontrol HP (Telegram Bot + Discord Webhook)</span>
+      <span class="muted">Opsional</span>
+    </summary>
+    <div class="drawer-body">
+      <p class="dim" style="margin:0 0 10px 0;">
+        Pantau &amp; kontrol render dari HP via Telegram (<code>/status</code>, <code>/preview</code>, <code>/pause</code>, <code>/resume</code>, <code>/stop</code>). Tersimpan aman hanya di PC lokal Anda (<code>~/.blender-render-studio/notifier.json</code>).
+      </p>
       <div class="grid3">
-        <div><label>Telegram Bot Token</label><input id="tgToken" placeholder="123456:ABC..." /></div>
-        <div><label>Telegram Chat ID</label><input id="tgChatId" placeholder="987654321" /></div>
-        <div><label>Discord Webhook URL</label><input id="dcHook" placeholder="https://discord.com/api/webhooks/..." /></div>
+        <div><label class="field-label">Telegram Bot Token</label><input id="tgToken" placeholder="123456:ABC..." /></div>
+        <div><label class="field-label">Telegram Chat ID</label><input id="tgChatId" placeholder="987654321" /></div>
+        <div><label class="field-label">Discord Webhook URL</label><input id="dcHook" placeholder="https://discord.com/api/webhooks/..." /></div>
       </div>
       <div class="row" style="margin-top:10px;">
-        <button class="btn btn-sm btn-primary" type="button" onclick="saveNotifier()">Simpan Setelan Notifikasi</button>
+        <button class="btn btn-sm btn-primary" type="button" onclick="saveNotifier()">Simpan Setelan</button>
         <button class="btn btn-sm" type="button" onclick="testNotifier()">Tes Kirim ke HP</button>
       </div>
-    </details>
-  </div>
+    </div>
+  </details>
 
-  <div class="card">
-    <details ontoggle="if(this.open) loadHistory()">
-      <summary>5. Riwayat Render Terakhir</summary>
-      <div id="historyBox" class="muted" style="margin-top:8px;">Memuat riwayat...</div>
-    </details>
-  </div>
+  <!-- Drawer: History -->
+  <details id="drawerHistory" class="drawer" ontoggle="if(this.open) loadHistory()">
+    <summary>
+      <span>Riwayat Render</span>
+      <span class="muted">50 render terakhir</span>
+    </summary>
+    <div id="historyBox" class="drawer-body dim">Klik untuk memuat riwayat...</div>
+  </details>
 </div>
 
 <input type="file" id="jsonFileInput" accept=".json" class="hidden" onchange="handleJsonUpload(event)" />
 
 <script>
+const PREFS_KEY = 'brs_ui_prefs_v21';
+let uiMode = 'local';
 let jobs = [];
 let pollTimer = null;
 let lastPreviewTs = 0;
@@ -318,19 +585,89 @@ function makeJob(partial = {}) {
     scene_name: partial.scene_name || '',
     max_crash_retries: partial.max_crash_retries !== undefined ? partial.max_crash_retries : 2,
     path_status: null,
+    _advOpen: Boolean(partial._advOpen || false),
   };
+}
+
+function saveUiPrefs() {
+  try {
+    const cleanJobs = jobs.map(({ path_status, _advOpen, ...rest }) => rest);
+    const data = {
+      uiMode,
+      guardEnabled: document.getElementById('guardEnabled').checked,
+      allowCpu: document.getElementById('allowCpu').checked,
+      chimeEnabled: document.getElementById('chimeEnabled').checked,
+      postAction: document.getElementById('postAction').value,
+      onErrorPolicy: document.getElementById('onErrorPolicy').value,
+      jobsDraft: cleanJobs,
+    };
+    localStorage.setItem(PREFS_KEY, JSON.stringify(data));
+  } catch (e) {}
+}
+
+function loadUiPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (p && typeof p === 'object') {
+      if (p.guardEnabled !== undefined) document.getElementById('guardEnabled').checked = Boolean(p.guardEnabled);
+      if (p.allowCpu !== undefined) document.getElementById('allowCpu').checked = Boolean(p.allowCpu);
+      if (p.chimeEnabled !== undefined) document.getElementById('chimeEnabled').checked = Boolean(p.chimeEnabled);
+      if (p.postAction) document.getElementById('postAction').value = p.postAction;
+      if (p.onErrorPolicy) document.getElementById('onErrorPolicy').value = p.onErrorPolicy;
+      if (p.uiMode === 'colab' || p.uiMode === 'local') uiMode = p.uiMode;
+      return p;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function setMode(mode) {
+  uiMode = mode === 'colab' ? 'colab' : 'local';
+  document.getElementById('tabLocal').classList.toggle('active', uiMode === 'local');
+  document.getElementById('tabColab').classList.toggle('active', uiMode === 'colab');
+  document.getElementById('pcActions').classList.toggle('hidden', uiMode !== 'local');
+  document.getElementById('colabActions').classList.toggle('hidden', uiMode !== 'colab');
+  document.getElementById('postActionWrap').classList.toggle('hidden', uiMode !== 'local');
+  document.getElementById('colabBox').classList.toggle('hidden', uiMode !== 'colab');
+  saveUiPrefs();
+  renderJobs();
+}
+
+function closeMenus() {
+  document.querySelectorAll('.dropdown-menu, .popover-card').forEach(el => el.classList.add('hidden'));
+}
+
+function toggleMenu(id, ev) {
+  if (ev) ev.stopPropagation();
+  const target = document.getElementById(id);
+  const wasHidden = target.classList.contains('hidden');
+  closeMenus();
+  if (wasHidden) target.classList.remove('hidden');
+}
+
+document.addEventListener('click', closeMenus);
+
+function toggleDrawer(id) {
+  const el = document.getElementById(id);
+  el.open = !el.open;
+  if (el.open) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function addEmptyJob(partial = {}) {
   jobs.push(makeJob(partial));
   renderJobs();
   validatePaths();
+  saveUiPrefs();
 }
 
 function duplicateJob(idx) {
-  jobs.splice(idx + 1, 0, JSON.parse(JSON.stringify(jobs[idx])));
+  const copy = JSON.parse(JSON.stringify(jobs[idx]));
+  jobs.splice(idx + 1, 0, makeJob(copy));
   renderJobs();
   validatePaths();
+  saveUiPrefs();
 }
 
 function moveJob(idx, dir) {
@@ -338,12 +675,31 @@ function moveJob(idx, dir) {
   if (n < 0 || n >= jobs.length) return;
   [jobs[idx], jobs[n]] = [jobs[n], jobs[idx]];
   renderJobs();
+  saveUiPrefs();
 }
 
 function removeJob(idx) {
   jobs.splice(idx, 1);
   if (jobs.length === 0) jobs.push(makeJob());
   renderJobs();
+  validatePaths();
+  saveUiPrefs();
+}
+
+function toggleAdv(idx) {
+  jobs[idx]._advOpen = !jobs[idx]._advOpen;
+  renderJobs();
+}
+
+function advSummaryText(j) {
+  const parts = [];
+  if (j.camera_mode && j.camera_mode !== 'auto') parts.push(j.camera_mode === 'active_only' ? 'Kamera Aktif' : 'Semua Kamera');
+  if (j.frames) parts.push('f ' + j.frames);
+  if (j.resolution_scale && String(j.resolution_scale) !== '100') parts.push(j.resolution_scale + '%');
+  if (j.custom_samples) parts.push(j.custom_samples + ' samp');
+  if (j.scene_name) parts.push('Scene: ' + j.scene_name);
+  if (Number(j.max_crash_retries) !== 2) parts.push('Retry ' + j.max_crash_retries);
+  return parts.join(' • ');
 }
 
 function updateSummary() {
@@ -351,73 +707,108 @@ function updateSummary() {
   document.getElementById('queueSummary').textContent = `${active} aktif dari ${jobs.length} job`;
 }
 
+function escHtml(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
 function renderJobs() {
   const box = document.getElementById('jobsList');
   box.innerHTML = '';
+  const inPlaceholder = uiMode === 'colab'
+    ? 'https://drive.google.com/file/d/... atau UPLOAD_LOKAL'
+    : 'C:\\Project\\scene.blend atau G:\\My Drive\\scene.blend';
+  const outPlaceholder = uiMode === 'colab'
+    ? 'https://drive.google.com/drive/folders/... atau DOWNLOAD_LOKAL'
+    : 'C:\\Output\\Render atau G:\\My Drive\\Output';
+
   jobs.forEach((j, idx) => {
     const div = document.createElement('div');
-    div.className = 'job-card';
-    const pillClass = j.path_status ? (j.path_status.ok ? 'pill pill-ok' : 'pill pill-bad') : 'pill';
-    const pillTxt = j.path_status ? j.path_status.message : 'Belum dicek';
+    div.className = 'job-row' + (j.enabled ? '' : ' disabled');
+    const st = j.path_status;
+    const dotClass = st ? (st.ok ? 'dot dot-ok' : 'dot dot-bad') : 'dot';
+    const statusTxt = st ? st.message : 'Lengkapi path';
+    const advSum = advSummaryText(j);
+
     div.innerHTML = `
       <div class="job-head">
         <div class="row">
-          <input type="checkbox" style="width:auto;" ${j.enabled ? 'checked' : ''} onchange="jobs[${idx}].enabled=this.checked;updateSummary();" />
-          <strong>Job #${idx + 1}</strong>
-          <input value="${escHtml(j.label)}" placeholder="Label (opsional)" style="width:170px;padding:5px 8px;" oninput="jobs[${idx}].label=this.value" />
-          <span class="${pillClass}">${escHtml(pillTxt)}</span>
+          <input type="checkbox" ${j.enabled ? 'checked' : ''} onchange="jobs[${idx}].enabled=this.checked;updateSummary();saveUiPrefs();renderJobs();" />
+          <span class="job-idx num">#${idx + 1}</span>
+          <input class="job-label-input" value="${escHtml(j.label)}" placeholder="Label job (opsional)" oninput="jobs[${idx}].label=this.value;saveUiPrefs();" />
+          <span class="status-dot"><span class="${dotClass}"></span>${escHtml(statusTxt)}</span>
         </div>
         <div class="row">
-          <button class="btn btn-sm" type="button" onclick="moveJob(${idx}, -1)">Naik</button>
-          <button class="btn btn-sm" type="button" onclick="moveJob(${idx}, 1)">Turun</button>
-          <button class="btn btn-sm" type="button" onclick="duplicateJob(${idx})">Duplikat</button>
-          <button class="btn btn-sm btn-danger" type="button" onclick="removeJob(${idx})">Hapus</button>
+          <button class="btn btn-xs btn-ghost" type="button" title="Naikkan" onclick="moveJob(${idx}, -1)">▲</button>
+          <button class="btn btn-xs btn-ghost" type="button" title="Turunkan" onclick="moveJob(${idx}, 1)">▼</button>
+          <button class="btn btn-xs btn-ghost" type="button" title="Duplikat" onclick="duplicateJob(${idx})">Duplikat</button>
+          <button class="btn btn-xs btn-ghost" type="button" title="Hapus" style="color:#d47b7b;" onclick="removeJob(${idx})">Hapus</button>
         </div>
       </div>
+
       <div class="grid2">
         <div>
-          <label>Input (.blend lokal / G:\\My Drive / Link Drive / UPLOAD_LOKAL)</label>
+          <label class="field-label">File .blend</label>
           <div class="row nowrap">
-            <input value="${escHtml(j.input)}" placeholder="C:\\scene.blend atau https://drive.google.com/file/d/..." oninput="jobs[${idx}].input=this.value" onblur="validatePaths()" />
+            <input value="${escHtml(j.input)}" placeholder="${escHtml(inPlaceholder)}" oninput="jobs[${idx}].input=this.value;saveUiPrefs();" onblur="validatePaths()" />
             <button class="btn btn-sm" type="button" onclick="pickJobFile(${idx})">Browse</button>
           </div>
         </div>
         <div>
-          <label>Folder Tujuan (Lokal / G:\\My Drive / Link Folder Drive / DOWNLOAD_LOKAL)</label>
+          <label class="field-label">Folder Tujuan Hasil Render</label>
           <div class="row nowrap">
-            <input value="${escHtml(j.output)}" placeholder="C:\\Output\\Hasil atau https://drive.google.com/drive/folders/..." oninput="jobs[${idx}].output=this.value" onblur="validatePaths()" />
+            <input value="${escHtml(j.output)}" placeholder="${escHtml(outPlaceholder)}" oninput="jobs[${idx}].output=this.value;saveUiPrefs();" onblur="validatePaths()" />
             <button class="btn btn-sm" type="button" onclick="pickJobFolder(${idx})">Browse</button>
+            <button class="btn btn-sm" type="button" title="Buka folder lokal di File Explorer" onclick="openOutputFolder(${idx})">Buka</button>
           </div>
         </div>
       </div>
-      <div class="grid3" style="margin-top:8px;">
-        <div>
-          <label>Preset Kualitas</label>
-          <select onchange="jobs[${idx}].preset=this.value">
-            <option value="opsi_a_studio" ${j.preset==='opsi_a_studio'?'selected':''}>Opsi A Studio (128 samp, 16-bit AgX)</option>
+
+      <div class="job-subbar">
+        <div class="row nowrap" style="min-width:250px;">
+          <span class="dim" style="white-space:nowrap;">Preset:</span>
+          <select style="width:auto;" onchange="jobs[${idx}].preset=this.value;saveUiPrefs();">
+            <option value="opsi_a_studio" ${j.preset==='opsi_a_studio'?'selected':''}>Studio 16-bit (128 samp, AgX)</option>
             <option value="draft_fast" ${j.preset==='draft_fast'?'selected':''}>Draft Cepat (48 samp, 8-bit)</option>
             <option value="ultra_final" ${j.preset==='ultra_final'?'selected':''}>Ultra Final (256 samp, 16-bit)</option>
-            <option value="preserve_blend" ${j.preset==='preserve_blend'?'selected':''}>Ikuti Setting Asli .blend</option>
+            <option value="preserve_blend" ${j.preset==='preserve_blend'?'selected':''}>Ikuti Setting File .blend</option>
+          </select>
+        </div>
+        <div class="row">
+          ${advSum ? `<span class="adv-summary">${escHtml(advSum)}</span>` : ''}
+          <button class="btn btn-xs btn-ghost" type="button" onclick="toggleAdv(${idx})">
+            Opsi Lanjutan ${j._advOpen ? '▾' : '▸'}
+          </button>
+        </div>
+      </div>
+
+      <div class="grid-adv ${j._advOpen ? '' : 'hidden'}">
+        <div>
+          <label class="field-label">Kamera</label>
+          <select onchange="jobs[${idx}].camera_mode=this.value;saveUiPrefs();renderJobs();">
+            <option value="auto" ${j.camera_mode==='auto'?'selected':''}>Auto Kamera</option>
+            <option value="active_only" ${j.camera_mode==='active_only'?'selected':''}>Kamera Aktif</option>
+            <option value="all_cameras" ${j.camera_mode==='all_cameras'?'selected':''}>Semua Kamera</option>
           </select>
         </div>
         <div>
-          <label>Kamera &amp; Frame Range</label>
-          <div class="row nowrap">
-            <select onchange="jobs[${idx}].camera_mode=this.value">
-              <option value="auto" ${j.camera_mode==='auto'?'selected':''}>Auto Kamera</option>
-              <option value="active_only" ${j.camera_mode==='active_only'?'selected':''}>Kamera Aktif</option>
-              <option value="all_cameras" ${j.camera_mode==='all_cameras'?'selected':''}>Semua Kamera</option>
-            </select>
-            <input value="${escHtml(j.frames)}" placeholder="1..120 (kosong=semua)" oninput="jobs[${idx}].frames=this.value" />
-          </div>
+          <label class="field-label">Frame Range</label>
+          <input value="${escHtml(j.frames)}" placeholder="1..120 (kosong=semua)" oninput="jobs[${idx}].frames=this.value;saveUiPrefs();" />
         </div>
         <div>
-          <label>Override: Scale % / Samples / Scene</label>
-          <div class="row nowrap">
-            <input value="${escHtml(String(j.resolution_scale||''))}" placeholder="100%" title="Scale % (10..200)" oninput="jobs[${idx}].resolution_scale=this.value" />
-            <input value="${escHtml(String(j.custom_samples||''))}" placeholder="Samp" title="Custom Cycles samples" oninput="jobs[${idx}].custom_samples=this.value" />
-            <input value="${escHtml(j.scene_name||'')}" placeholder="Scene" title="Nama Scene (opsional)" oninput="jobs[${idx}].scene_name=this.value" />
-          </div>
+          <label class="field-label">Scale %</label>
+          <input value="${escHtml(String(j.resolution_scale||''))}" placeholder="100" oninput="jobs[${idx}].resolution_scale=this.value;saveUiPrefs();" />
+        </div>
+        <div>
+          <label class="field-label">Samples</label>
+          <input value="${escHtml(String(j.custom_samples||''))}" placeholder="Auto" oninput="jobs[${idx}].custom_samples=this.value;saveUiPrefs();" />
+        </div>
+        <div>
+          <label class="field-label">Nama Scene</label>
+          <input value="${escHtml(j.scene_name||'')}" placeholder="Default" oninput="jobs[${idx}].scene_name=this.value;saveUiPrefs();" />
+        </div>
+        <div>
+          <label class="field-label">Max Retry</label>
+          <input value="${escHtml(String(j.max_crash_retries ?? 2))}" placeholder="2" oninput="jobs[${idx}].max_crash_retries=this.value;saveUiPrefs();" />
         </div>
       </div>
     `;
@@ -426,44 +817,72 @@ function renderJobs() {
   updateSummary();
 }
 
-function escHtml(s) {
-  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-}
-
 async function pickJobFile(idx) {
-  const res = await fetch('/api/pick-file', {method:'POST'});
+  const res = await fetch('/api/pick-file', { method: 'POST' });
   const d = await res.json();
-  if (d.path) { jobs[idx].input = d.path; renderJobs(); validatePaths(); }
+  if (d.path) {
+    jobs[idx].input = d.path;
+    if (!(jobs[idx].output || '').trim()) {
+      const sep = d.path.includes('\\') ? '\\' : '/';
+      const cut = d.path.lastIndexOf(sep);
+      if (cut > 0) {
+        const dir = d.path.slice(0, cut);
+        const base = d.path.slice(cut + 1).replace(/\.blend$/i, '');
+        if (base) jobs[idx].output = dir + sep + 'RENDER_' + base;
+      }
+    }
+    saveUiPrefs();
+    renderJobs();
+    validatePaths();
+  }
 }
 
 async function pickJobFolder(idx) {
-  const res = await fetch('/api/pick-folder', {method:'POST'});
+  const res = await fetch('/api/pick-folder', { method: 'POST' });
   const d = await res.json();
-  if (d.path) { jobs[idx].output = d.path; renderJobs(); validatePaths(); }
+  if (d.path) {
+    jobs[idx].output = d.path;
+    saveUiPrefs();
+    renderJobs();
+    validatePaths();
+  }
+}
+
+async function openOutputFolder(idx) {
+  const p = (jobs[idx] && jobs[idx].output) ? jobs[idx].output.trim() : '';
+  if (!p) { alert('Isi folder tujuan terlebih dahulu.'); return; }
+  const res = await fetch('/api/open-folder', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p })
+  });
+  if (!res.ok) {
+    const d = await res.json();
+    alert(d.error || 'Folder lokal belum ada.');
+  }
 }
 
 async function importFolderBlends() {
   const res = await fetch('/api/scan-folder', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({folder:''})
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder: '' })
   });
   const d = await res.json();
   if (!res.ok) { alert(d.error || 'Gagal membaca folder'); return; }
   if (!d.files || d.files.length === 0) { alert('Tidak ada file .blend di folder tersebut.'); return; }
-  const outRoot = prompt('Masukkan folder tujuan utama untuk hasil render semua file di folder ini (bisa path lokal atau link folder Drive):', d.folder + '\\RENDERED');
+  const outRoot = prompt('Masukkan folder tujuan utama untuk semua file di folder ini (lokal atau link folder Drive):', d.folder + '\\RENDERED');
   if (!outRoot) return;
   if (jobs.length === 1 && !jobs[0].input && !jobs[0].output) jobs = [];
   for (const fp of d.files) {
     const base = fp.split(/[\\/]/).pop().replace(/\.blend$/i, '');
     const out = outRoot.includes('drive.google.com') ? outRoot : (outRoot.replace(/[\\/]+$/, '') + '\\' + base);
-    jobs.push(makeJob({label: base, input: fp, output: out}));
+    jobs.push(makeJob({ label: base, input: fp, output: out }));
   }
+  saveUiPrefs();
   renderJobs();
   validatePaths();
 }
 
 async function validatePaths() {
   const res = await fetch('/api/validate-jobs', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({jobs})
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobs })
   });
   if (!res.ok) return;
   const d = await res.json();
@@ -487,59 +906,69 @@ function buildPayload() {
   };
 }
 
-async function startLocal() {
-  const res = await fetch('/api/start-local', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(buildPayload())
-  });
-  const d = await res.json();
-  if (!res.ok) { alert(d.error || 'Gagal memulai render'); return; }
-  pollStatus();
+function buildColabRequestBody() {
+  const active = jobs.filter(j => j.enabled);
+  const first = active[0] || jobs[0] || {};
+  const guard = document.getElementById('guardEnabled').checked;
+  const onErr = document.getElementById('onErrorPolicy').value;
+  const base = {
+    preset: first.preset || 'opsi_a_studio',
+    camera_mode: first.camera_mode || 'auto',
+    frame_range: first.frames || '',
+    resolution_scale: first.resolution_scale || null,
+    custom_samples: first.custom_samples || null,
+    scene_name: first.scene_name || '',
+    max_crash_retries: first.max_crash_retries !== undefined ? first.max_crash_retries : 2,
+    on_job_error: onErr,
+    safety_guard: guard,
+  };
+  if (active.length > 1) {
+    return {
+      ...base,
+      queue_mode: true,
+      queue_text: active.map(j => `${j.label || 'Job'} :: ${j.input} => ${j.output}`).join('\n'),
+    };
+  }
+  return {
+    ...base,
+    queue_mode: false,
+    input: first.input || '',
+    output: first.output || '',
+    label: first.label || '',
+  };
 }
 
-async function pauseLocal() { await fetch('/api/pause', {method:'POST'}); pollStatus(); }
-async function resumeLocal() { await fetch('/api/resume', {method:'POST'}); pollStatus(); }
-async function stopLocal() { await fetch('/api/stop', {method:'POST'}); pollStatus(); }
-
-async function prepColab() {
+async function prepColab(autoCopy = false) {
   const active = jobs.filter(j => j.enabled);
-  const payload = active.length > 1
-    ? {
-        queue_mode: true,
-        queue_text: active.map(j => `${j.label || 'Job'} :: ${j.input} => ${j.output}`).join('\n'),
-        preset: active[0]?.preset || 'opsi_a_studio',
-        camera_mode: active[0]?.camera_mode || 'auto',
-        frame_range: active[0]?.frames || '',
-        resolution_scale: active[0]?.resolution_scale || null,
-        custom_samples: active[0]?.custom_samples || null,
-        scene_name: active[0]?.scene_name || '',
-      }
-    : {
-        queue_mode: false,
-        input: active[0]?.input || '',
-        output: active[0]?.output || '',
-        label: active[0]?.label || '',
-        preset: active[0]?.preset || 'opsi_a_studio',
-        camera_mode: active[0]?.camera_mode || 'auto',
-        frame_range: active[0]?.frames || '',
-        resolution_scale: active[0]?.resolution_scale || null,
-        custom_samples: active[0]?.custom_samples || null,
-        scene_name: active[0]?.scene_name || '',
-      };
+  if (!active.length || active.some(j => !j.input.trim() || !j.output.trim())) {
+    alert('Isi File .blend dan Folder Tujuan minimal pada 1 job aktif terlebih dahulu.');
+    return null;
+  }
   const res = await fetch('/api/colab-config', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildColabRequestBody())
   });
   const d = await res.json();
-  if (!res.ok) { alert(d.error || 'Input belum valid'); return; }
+  if (!res.ok) { alert(d.error || 'Input belum valid'); return null; }
+
   document.getElementById('colabBox').classList.remove('hidden');
   document.getElementById('colabOpenLink').href = d.colab_url;
+  document.getElementById('colabDirectLink').href = d.colab_url;
+
   const cw = document.getElementById('colabWarn');
   if (d.warnings && d.warnings.length) {
-    cw.textContent = d.warnings.join('\n');
+    cw.textContent = d.warnings.join(' | ');
     cw.classList.remove('hidden');
   } else {
     cw.classList.add('hidden');
   }
+
+  if (d.QUICK_CONFIG) {
+    document.getElementById('colabQuickCode').textContent = d.QUICK_CONFIG;
+    document.getElementById('colabQuickWrap').classList.remove('hidden');
+  }
+
   const lines = [
+    'QUICK_CONFIG     = ' + (d.QUICK_CONFIG || ''),
     'INPUT_BLEND      = ' + d.INPUT_BLEND,
     'OUTPUT_FOLDER    = ' + d.OUTPUT_FOLDER,
     'JOB_LABEL        = ' + d.JOB_LABEL,
@@ -552,10 +981,61 @@ async function prepColab() {
   ];
   if (d.MULTI_JOB_QUEUE) lines.push('MULTI_JOB_QUEUE  =\n' + d.MULTI_JOB_QUEUE);
   document.getElementById('colabFields').textContent = lines.join('\n');
+
+  if (autoCopy && d.QUICK_CONFIG) {
+    await copyQuickCode(d.QUICK_CONFIG);
+  }
+  return d;
 }
 
+async function copyQuickCode(explicitText) {
+  const txt = explicitText || document.getElementById('colabQuickCode').textContent || '';
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    const btn = document.getElementById('btnCopyQuick');
+    btn.textContent = 'Tersalin ✓';
+    setTimeout(() => { btn.textContent = 'Salin'; }, 1800);
+  } catch (e) {
+    prompt('Salin kode QUICK_CONFIG di bawah ini:', txt);
+  }
+}
+
+async function downloadColabNotebook() {
+  const active = jobs.filter(j => j.enabled);
+  if (!active.length || active.some(j => !j.input.trim() || !j.output.trim())) {
+    alert('Isi File .blend dan Folder Tujuan minimal pada 1 job aktif terlebih dahulu.');
+    return;
+  }
+  const res = await fetch('/api/colab-notebook', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildColabRequestBody())
+  });
+  const d = await res.json();
+  if (!res.ok) { alert(d.error || 'Gagal membuat .ipynb'); return; }
+  const blob = new Blob([d.content], { type: 'application/x-ipynb+json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = d.filename || 'Blender_Render_Studio.ipynb';
+  a.click();
+  await prepColab(false);
+}
+
+async function startLocal() {
+  const res = await fetch('/api/start-local', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildPayload())
+  });
+  const d = await res.json();
+  if (!res.ok) { alert(d.error || 'Gagal memulai render'); return; }
+  pollStatus();
+}
+
+async function pauseLocal() { await fetch('/api/pause', { method: 'POST' }); pollStatus(); }
+async function resumeLocal() { await fetch('/api/resume', { method: 'POST' }); pollStatus(); }
+async function stopLocal() { await fetch('/api/stop', { method: 'POST' }); pollStatus(); }
+
 function saveJsonFile() {
-  const blob = new Blob([JSON.stringify(jobs, null, 2)], {type:'application/json'});
+  const clean = jobs.map(({ path_status, _advOpen, ...rest }) => rest);
+  const blob = new Blob([JSON.stringify(clean, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'render_queue.json';
@@ -573,6 +1053,7 @@ function handleJsonUpload(ev) {
       const arr = JSON.parse(rd.result);
       if (Array.isArray(arr) && arr.length) {
         jobs = arr.map(x => makeJob(x));
+        saveUiPrefs();
         renderJobs();
         validatePaths();
       }
@@ -583,12 +1064,12 @@ function handleJsonUpload(ev) {
 
 async function exportBatchScript(shell) {
   const res = await fetch('/api/export-script', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({...buildPayload(), shell})
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...buildPayload(), shell })
   });
   const d = await res.json();
   if (!res.ok) { alert(d.error || 'Gagal ekspor script'); return; }
-  const blob = new Blob([d.content], {type:'text/plain'});
+  const blob = new Blob([d.content], { type: 'text/plain' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = d.filename;
@@ -627,13 +1108,17 @@ async function pollStatus() {
   document.getElementById('btnResume').classList.toggle('hidden', !s.running || !s.paused);
 
   const pct = s.total_frames > 0 ? Math.min(100, Math.round(100 * s.done_frames / s.total_frames)) : 0;
+  document.getElementById('hudPct').textContent = pct + '%';
+  document.getElementById('hudFrames').textContent = `${s.done_frames} / ${s.total_frames}`;
+  document.getElementById('hudLast').textContent = s.last_sec > 0 ? `${s.last_sec.toFixed(1)}s` : '-';
+  document.getElementById('hudEta').textContent = s.eta_min > 0 ? `${s.eta_min.toFixed(1)}m` : '-';
   document.getElementById('progressFill').style.width = pct + '%';
   document.getElementById('progressMeta').textContent = s.running || s.done_frames > 0
-    ? `Job: ${s.current_job || '-'} | Frame ${s.done_frames}/${s.total_frames} (${pct}%) | Last ${s.last_sec.toFixed(1)}s | ETA ${s.eta_min.toFixed(1)}m`
+    ? `Job aktif: ${s.current_job || '-'}`
     : (s.last_error || 'Siap.');
 
   const lb = document.getElementById('logBox');
-  lb.textContent = (s.logs && s.logs.length) ? s.logs.join('\n') : '(Belum ada log)';
+  lb.textContent = (s.logs && s.logs.length) ? s.logs.join('\n') : '(Belum ada log render)';
   lb.scrollTop = lb.scrollHeight;
 
   if (s.has_preview && s.preview_ts !== lastPreviewTs) {
@@ -646,11 +1131,12 @@ async function pollStatus() {
   }
 
   if (s.pending_external_count > 0) {
-    const cr = await fetch('/api/queue/consume-external', {method:'POST'});
+    const cr = await fetch('/api/queue/consume-external', { method: 'POST' });
     const cd = await cr.json();
     if (cd.items && cd.items.length) {
       if (jobs.length === 1 && !jobs[0].input && !jobs[0].output) jobs = [];
       cd.items.forEach(item => jobs.push(makeJob(item)));
+      saveUiPrefs();
       renderJobs();
       validatePaths();
     }
@@ -668,10 +1154,12 @@ async function loadDoctorAndHw() {
   const [dr, hr] = await Promise.all([fetch('/api/doctor'), fetch('/api/hardware')]);
   if (dr.ok) {
     const d = await dr.json();
-    const bl = (d.blenders && d.blenders.length) ? ('Blender ' + d.blenders[0].version) : 'No Local Blender';
+    const bl = (d.blenders && d.blenders.length) ? ('Blender ' + d.blenders[0].version) : 'No Blender';
     document.getElementById('envBadge').textContent = `${d.gpu.gpu_name} | ${bl} | ${d.ffmpeg ? 'FFmpeg OK' : 'No FFmpeg'}`;
-    const warnBox = document.getElementById('envWarn');
-    if (d.notes && d.notes.length) { warnBox.textContent = d.notes.join(' '); warnBox.classList.remove('hidden'); }
+    if (d.notes && d.notes.length) {
+      document.getElementById('envWarnText').textContent = d.notes.join(' ');
+      document.getElementById('envWarn').classList.remove('hidden');
+    }
   }
   if (hr.ok) {
     const h = await hr.json();
@@ -688,7 +1176,7 @@ async function checkSession() {
   if (d.session && d.session.jobs && d.session.jobs.length) {
     window._savedSession = d.session;
     document.getElementById('recoveryText').textContent =
-      `Ada sesi terputus (${d.session.status}, ${d.session.updated_at}) dengan ${d.session.jobs.length} job. Frame yang sudah jadi akan otomatis dilewati.`;
+      `Ada sesi terputus (${d.session.status}, ${d.session.updated_at}) dengan ${d.session.jobs.length} job. Frame yang sudah jadi otomatis dilewati.`;
     document.getElementById('recoveryBanner').classList.remove('hidden');
   }
 }
@@ -696,13 +1184,14 @@ async function checkSession() {
 function restoreSession() {
   if (!window._savedSession) return;
   jobs = window._savedSession.jobs.map(x => makeJob(x));
+  saveUiPrefs();
   renderJobs();
   validatePaths();
   document.getElementById('recoveryBanner').classList.add('hidden');
 }
 
 async function dismissSession() {
-  await fetch('/api/session/clear', {method:'POST'});
+  await fetch('/api/session/clear', { method: 'POST' });
   document.getElementById('recoveryBanner').classList.add('hidden');
 }
 
@@ -717,8 +1206,8 @@ async function loadNotifier() {
 
 async function saveNotifier() {
   const res = await fetch('/api/notifier', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
       telegram_token: document.getElementById('tgToken').value,
       telegram_chat_id: document.getElementById('tgChatId').value,
       discord_webhook: document.getElementById('dcHook').value,
@@ -729,7 +1218,7 @@ async function saveNotifier() {
 
 async function testNotifier() {
   await saveNotifier();
-  const res = await fetch('/api/test-notify', {method:'POST'});
+  const res = await fetch('/api/test-notify', { method: 'POST' });
   const d = await res.json();
   alert(res.ok ? (d.message || 'Pesan tes dikirim!') : (d.error || 'Gagal mengirim.'));
 }
@@ -742,11 +1231,18 @@ async function loadHistory() {
   const box = document.getElementById('historyBox');
   if (!rows.length) { box.textContent = 'Belum ada riwayat render.'; return; }
   box.innerHTML = '<table><tr><th>Waktu</th><th>Label</th><th>Status</th><th>Frame</th><th>Durasi</th><th>Output</th></tr>' +
-    rows.slice(0, 20).map(r => `<tr><td>${escHtml(r.timestamp)}</td><td>${escHtml(r.label)}</td><td>${escHtml(r.status)}</td><td>${r.frames_ok}/${r.frames_expected}</td><td>${Math.round((r.elapsed_sec||0)/60*10)/10}m</td><td>${escHtml(r.output)}</td></tr>`).join('') +
+    rows.slice(0, 20).map(r => `<tr><td>${escHtml(r.timestamp)}</td><td>${escHtml(r.label)}</td><td>${escHtml(r.status)}</td><td class="num">${r.frames_ok}/${r.frames_expected}</td><td class="num">${Math.round((r.elapsed_sec||0)/60*10)/10}m</td><td>${escHtml(r.output)}</td></tr>`).join('') +
     '</table>';
 }
 
-addEmptyJob();
+const savedPrefs = loadUiPrefs();
+if (savedPrefs && Array.isArray(savedPrefs.jobsDraft) && savedPrefs.jobsDraft.length) {
+  jobs = savedPrefs.jobsDraft.map(x => makeJob(x));
+} else {
+  jobs = [makeJob()];
+}
+setMode(uiMode);
+validatePaths();
 loadDoctorAndHw();
 setInterval(loadDoctorAndHw, 6000);
 checkSession();
@@ -884,21 +1380,39 @@ def _parse_jobs_from_payload(data: Dict[str, Any]) -> List[JobSpec]:
     ]
 
 
+def _build_colab_payload_info(data: Dict[str, Any]) -> Dict[str, Any]:
+    return build_colab_instructions(
+        input_raw=str(data.get("input", "")),
+        output_raw=str(data.get("output", "")),
+        label=str(data.get("label", "")),
+        queue_text=str(data.get("queue_text", "")) if data.get("queue_mode") else "",
+        preset=str(data.get("preset", "opsi_a_studio")),
+        camera_mode=str(data.get("camera_mode", "auto")),
+        frame_range=str(data.get("frame_range", "")),
+        max_crash_retries=int(data["max_crash_retries"]) if data.get("max_crash_retries") not in (None, "") else 2,
+        on_job_error=str(data.get("on_job_error") or "skip"),
+        resolution_scale=int(data["resolution_scale"]) if data.get("resolution_scale") else None,
+        custom_samples=int(data["custom_samples"]) if data.get("custom_samples") else None,
+        scene_name=str(data.get("scene_name") or ""),
+        safety_guard=bool(data.get("safety_guard", True)),
+    )
+
+
 def _validate_job_item(item: Dict[str, Any]) -> Dict[str, Any]:
     in_raw = str(item.get("input") or "").strip()
     out_raw = str(item.get("output") or "").strip()
     if not in_raw or not out_raw:
-        return {"ok": False, "message": "Isi input & folder tujuan"}
+        return {"ok": False, "message": "Lengkapi path"}
     try:
         in_spec = parse_target(in_raw, role="input")
         out_spec = parse_target(out_raw, role="output")
     except Exception as e:
         return {"ok": False, "message": str(e)}
     if in_spec.kind == "local" and not os.path.isfile(in_spec.value):
-        return {"ok": False, "message": "File .blend lokal belum ditemukan"}
+        return {"ok": False, "message": "File .blend belum ada"}
     if in_spec.is_drive() or out_spec.is_drive():
-        return {"ok": True, "message": "Google Drive OK"}
-    return {"ok": True, "message": "Siap (Lokal)"}
+        return {"ok": True, "message": "Drive OK"}
+    return {"ok": True, "message": "Siap"}
 
 
 def _get_lan_ip() -> str:
@@ -969,8 +1483,12 @@ def create_server(
                     self.wfile.write(raw)
                     return
 
-                lan_pill = f'<div class="pill pill-ok">LAN Aktif (PIN: {lan_pin})</div>' if lan_mode else ""
-                html_doc = _HTML_PAGE.replace("__VER__", __version__).replace("__LAN_PILL__", lan_pill)
+                lan_pill = f'<span class="chip chip-ok">LAN PIN: {lan_pin}</span>' if lan_mode else ""
+                html_doc = (
+                    _HTML_PAGE.replace("__VER__", __version__)
+                    .replace("__LAN_PILL__", lan_pill)
+                    .replace("__COLAB_URL__", COLAB_NOTEBOOK_URL)
+                )
                 raw = html_doc.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1034,6 +1552,33 @@ def create_server(
                 self._send_json({"path": _pick_via_subprocess("file")})
             elif path == "/api/pick-folder":
                 self._send_json({"path": _pick_via_subprocess("folder")})
+            elif path == "/api/open-folder":
+                if lan_mode:
+                    self._send_json(
+                        {"error": "Membuka File Explorer PC dinonaktifkan pada mode LAN demi keamanan."},
+                        HTTPStatus.FORBIDDEN,
+                    )
+                    return
+                try:
+                    data = self._read_json()
+                    raw_path = str(data.get("path") or "").strip()
+                    if not raw_path:
+                        self._send_json({"error": "Folder lokal belum ada atau bukan folder PC."}, HTTPStatus.BAD_REQUEST)
+                        return
+                    spec = parse_target(raw_path, role="output")
+                    if spec.kind != "local" or not os.path.isdir(spec.value):
+                        self._send_json({"error": "Folder lokal belum ada atau bukan folder PC."}, HTTPStatus.BAD_REQUEST)
+                        return
+                    abs_path = os.path.abspath(spec.value)
+                    if sys.platform.startswith("win"):
+                        os.startfile(abs_path)  # type: ignore[attr-defined]
+                    elif sys.platform == "darwin":
+                        subprocess.Popen(["open", abs_path])
+                    else:
+                        subprocess.Popen(["xdg-open", abs_path])
+                    self._send_json({"ok": True, "path": abs_path})
+                except Exception as e:
+                    self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
             elif path == "/api/scan-folder":
                 try:
                     data = self._read_json()
@@ -1087,26 +1632,37 @@ def create_server(
                 cfg_d = state.store.load_notifier_config()
                 cfg = NotifierConfig(**cfg_d)
                 if not cfg.is_enabled():
-                    self._send_json({"error": "Isi Telegram Bot Token + Chat ID atau Discord Webhook terlebih dahulu."}, HTTPStatus.BAD_REQUEST)
+                    self._send_json(
+                        {"error": "Isi Telegram Bot Token + Chat ID atau Discord Webhook terlebih dahulu."},
+                        HTTPStatus.BAD_REQUEST,
+                    )
                     return
-                RemoteNotifier(cfg).send_message("✅ Tes notifikasi dari Blender Render Studio v2.0.0 berhasil!")
+                RemoteNotifier(cfg).send_message(f"✅ Tes notifikasi dari Blender Render Studio v{__version__} berhasil!")
                 self._send_json({"ok": True, "message": "Pesan tes dikirim!"})
             elif path == "/api/colab-config":
                 try:
-                    data = self._read_json()
-                    info = build_colab_instructions(
-                        input_raw=str(data.get("input", "")),
-                        output_raw=str(data.get("output", "")),
-                        label=str(data.get("label", "")),
-                        queue_text=str(data.get("queue_text", "")) if data.get("queue_mode") else "",
-                        preset=str(data.get("preset", "opsi_a_studio")),
-                        camera_mode=str(data.get("camera_mode", "auto")),
-                        frame_range=str(data.get("frame_range", "")),
-                        resolution_scale=int(data["resolution_scale"]) if data.get("resolution_scale") else None,
-                        custom_samples=int(data["custom_samples"]) if data.get("custom_samples") else None,
-                        scene_name=str(data.get("scene_name") or ""),
-                    )
+                    info = _build_colab_payload_info(self._read_json())
                     self._send_json(info)
+                except Exception as e:
+                    self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+            elif path == "/api/colab-notebook":
+                try:
+                    info = _build_colab_payload_info(self._read_json())
+                    if not info.get("MULTI_JOB_QUEUE") and (not info.get("INPUT_BLEND") or not info.get("OUTPUT_FOLDER")):
+                        raise ValueError("Isi file .blend dan folder tujuan terlebih dahulu.")
+                    prefill_nb = dict(info)
+                    prefill_nb["QUICK_CONFIG"] = ""
+                    nb = build_notebook(prefill=prefill_nb)
+                    raw_lbl = info.get("JOB_LABEL") or ("BatchQueue" if info.get("mode") == "queue" else "RenderJob")
+                    safe_lbl = sanitize_label(str(raw_lbl), "RenderJob")
+                    self._send_json(
+                        {
+                            "filename": f"Blender_Render_Studio_{safe_lbl}.ipynb",
+                            "content": json.dumps(nb, indent=2, ensure_ascii=False),
+                            "warnings": info.get("warnings", []),
+                            "quick_config": info.get("QUICK_CONFIG", ""),
+                        }
+                    )
                 except Exception as e:
                     self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
             elif path == "/api/export-script":
@@ -1255,7 +1811,7 @@ def serve_ui(port: int = 8765, open_browser: bool = True, lan_mode: bool = False
     lan_pin = getattr(server, "lan_pin", "")
     if lan_mode:
         lan_ip = _get_lan_ip()
-        print(f"Blender Render Studio UI (LAN MODE) aktif!", flush=True)
+        print("Blender Render Studio UI (LAN MODE) aktif!", flush=True)
         print(f" - PC Lokal : {local_url}/?pin={lan_pin}", flush=True)
         print(f" - HP/Wi-Fi : http://{lan_ip}:{actual_port}/?pin={lan_pin}", flush=True)
         print(f" - PIN LAN  : {lan_pin}", flush=True)

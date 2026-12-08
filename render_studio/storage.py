@@ -4,6 +4,7 @@ import hashlib
 import html
 import http.cookiejar
 import io
+import logging
 import os
 import random
 import re
@@ -153,10 +154,16 @@ def _exec_retry(fn: Callable[[], Any], label: str = "drive_api", max_attempts: i
     raise RuntimeError(f"{label} failed after {max_attempts} retries: {last_err}")
 
 
+def _silence_google_client_logs() -> None:
+    logging.getLogger("google_auth_httplib2").setLevel(logging.ERROR)
+    logging.getLogger("googleapiclient.discovery_cache").setLevel(logging.ERROR)
+
+
 def make_colab_drive_service() -> Any:
     import google.auth
     from googleapiclient.discovery import build
 
+    _silence_google_client_logs()
     creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/drive"])
     return build("drive", "v3", credentials=creds, cache_discovery=False)
 
@@ -465,6 +472,7 @@ def download_public_gdrive_file(
 
 def make_local_drive_service(credentials_dir: Optional[str] = None) -> Any:
     """Create Google Drive API v3 client from ~/.blender-render-studio/token.json."""
+    _silence_google_client_logs()
     cred_dir = os.path.expanduser(credentials_dir or "~/.blender-render-studio")
     token_path = os.path.join(cred_dir, "token.json")
     try:
