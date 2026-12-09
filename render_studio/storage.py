@@ -4,6 +4,7 @@ import hashlib
 import html
 import http.cookiejar
 import io
+import json
 import logging
 import os
 import random
@@ -538,3 +539,131 @@ def authorize_local_drive(client_secret_path: Optional[str] = None, credentials_
     with open(token_path, "w", encoding="utf-8") as fh:
         fh.write(creds.to_json())
     return token_path
+
+
+def find_drive_bridge_folder(svc: Any, folder_name: str = "BlenderRenderStudio_Bridge") -> Optional[str]:
+    """Find the desktop bridge folder in Google Drive (preferring writable folders)."""
+    esc = _escape_drive_q(folder_name)
+    q = f"name = '{esc}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+    files = _exec_retry(
+        lambda: svc.files()
+        .list(
+            q=q,
+            orderBy="modifiedTime desc",
+            fields="files(id,name,modifiedTime,capabilities(canAddChildren))",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+        )
+        .execute(),
+        f"find_bridge:{folder_name}",
+    ).get("files", [])
+    if not files:
+        return None
+    for f in files:
+        if f.get("capabilities", {}).get("canAddChildren", False):
+            return str(f["id"])
+    return str(files[0]["id"])
+
+
+def resolve_drive_rel_path(
+    svc: Any,
+    root_folder_id: str,
+    rel_path: str,
+    expect_folder: bool = False,
+    create_missing_folders: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Walk a slash-separated relative path under root_folder_id on Google Drive."""
+    parts = [p.strip() for p in (rel_path or "").replace("\\", "/").split("/") if p.strip()]
+    if not parts:
+        return {"id": root_folder_id, "name": ""} if expect_folder else None
+
+    parent = root_folder_id
+    for idx, seg in enumerate(parts):
+        is_last = idx == len(parts) - 1
+        want_dir = (not is_last) or expect_folder
+        esc = _escape_drive_q(seg)
+        mime_clause = (
+            "and mimeType = 'application/vnd.google-apps.folder' "
+            if want_dir
+            else "and mimeType != 'application/vnd.google-apps.folder' "
+        )
+        q = f"name = '{esc}' and '{parent}' in parents {mime_clause}and trashed = false"
+        found = _exec_retry(
+            lambda q=q: svc.files()
+            .list(
+                q=q,
+                orderBy="modifiedTime desc",
+                fields="files(id,name,size,md5Checksum,modifiedTime)",
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute(),
+            f"resolve_seg:{seg}",
+        ).get("files", [])
+        if found:
+            cur = found[0]
+            if is_last:
+                return cur
+            parent = cur["id"]
+        elif want_dir and create_missing_folders:
+            meta = {"name": seg, "mimeType": "application/vnd.google-apps.folder", "parents": [parent]}
+            created = _exec_retry(
+                lambda meta=meta: svc.files().create(body=meta, fields="id,name", supportsAllDrives=True).execute(),
+                f"mkdir_seg:{seg}",
+            )
+            if is_last:
+                return created
+            parent = created["id"]
+        else:
+            return None
+    return None
+
+
+def wait_for_drive_synced_file(
+    svc: Any,
+    root_folder_id: str,
+    rel_path: str,
+    expected_size: int = 0,
+    expected_md5: str = "",
+    timeout_sec: int = 900,
+    poll_sec: float = 5.0,
+) -> Dict[str, Any]:
+    """Poll Google Drive until a file staged by Drive Desktop finishes syncing."""
+    deadline = time.time() + max(1.0, float(timeout_sec))
+    announced = False
+    exp_md5_low = (expected_md5 or "").strip().lower()
+    while True:
+        meta = resolve_drive_rel_path(svc, root_folder_id, rel_path, expect_folder=False, create_missing_folders=False)
+        if meta:
+            actual_sz = int(meta.get("size") or 0)
+            actual_md5 = str(meta.get("md5Checksum") or "").strip().lower()
+            size_ok = expected_size <= 0 or actual_sz == expected_size
+            md5_ok = (not exp_md5_low) or (not actual_md5) or (actual_md5 == exp_md5_low)
+            if size_ok and md5_ok:
+                return meta
+        if time.time() >= deadline:
+            raise TimeoutError(
+                f"Waktu tunggu sinkronisasi Google Drive Desktop habis ({timeout_sec}s) untuk '{rel_path}'. "
+                "Pastikan aplikasi Google Drive Desktop di PC sedang aktif & selesai mengunggah."
+            )
+        if not announced:
+            print(
+                f"[AUTO_BRIDGE] Menunggu sinkronisasi Google Drive Desktop untuk '{rel_path}'...",
+                flush=True,
+            )
+            announced = True
+        time.sleep(poll_sec)
+
+
+def read_drive_json_file(svc: Any, root_folder_id: str, filename: str) -> Optional[Dict[str, Any]]:
+    """Read and parse a JSON file directly inside root_folder_id on Google Drive."""
+    meta = resolve_drive_rel_path(svc, root_folder_id, filename, expect_folder=False, create_missing_folders=False)
+    if not meta:
+        return None
+    raw = _exec_retry(
+        lambda: svc.files().get_media(fileId=meta["id"], supportsAllDrives=True).execute(),
+        f"read_json:{filename}",
+    )
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+    obj = json.loads(text)
+    return obj if isinstance(obj, dict) else None

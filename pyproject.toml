@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "blender-render-studio"
-version = "2.1.0"
+version = "3.0.0"
 description = "Portable, hybrid Blender render studio for Google Colab GPU and Local PC with local or Google Drive I/O."
 readme = "README.md"
 license = { text = "MIT" }
@@ -12,6 +12,10 @@ requires-python = ">=3.9"
 dependencies = []
 
 [project.optional-dependencies]
+desktop = [
+    "pywebview>=5.0",
+    "zstandard>=0.22.0",
+]
 gdrive = [
     "google-api-python-client>=2.100.0",
     "google-auth-oauthlib>=1.2.0",

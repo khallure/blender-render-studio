@@ -7,7 +7,7 @@ import threading
 import time
 import zipfile
 from dataclasses import replace
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .config import (
     GuardConfig,
@@ -22,7 +22,14 @@ from .config import (
 from .engine import CancelledByUser, run_queue
 from .environment import detect_gpu, is_colab
 from .notifier import NotifierConfig, RemoteNotifier
-from .storage import ensure_colab_backup_folder, make_colab_drive_service
+from .storage import (
+    ensure_colab_backup_folder,
+    find_drive_bridge_folder,
+    make_colab_drive_service,
+    read_drive_json_file,
+    resolve_drive_rel_path,
+    wait_for_drive_synced_file,
+)
 
 
 def _install_colab_apt_deps() -> None:
@@ -95,6 +102,79 @@ def _apply_quick_config(params: Dict[str, Any], quick_config: str) -> Dict[str, 
     return merged
 
 
+def _resolve_bridge_manifest_jobs(
+    svc: Any,
+    bridge_id: str,
+    manifest: Dict[str, Any],
+    wait_fn: Callable[..., Dict[str, Any]] = wait_for_drive_synced_file,
+    resolve_fn: Callable[..., Optional[Dict[str, Any]]] = resolve_drive_rel_path,
+    backup_to_drive_if_local_download: bool = True,
+    zip_frames_for_download: bool = False,
+) -> List[JobSpec]:
+    """Resolve ACTIVE_QUEUE.json entries into runnable Drive-backed JobSpec objects."""
+    raw_jobs = manifest.get("jobs") or []
+    resolved: List[JobSpec] = []
+    for idx, item in enumerate(raw_jobs, start=1):
+        tag = str(item.get("tag") or f"P{idx}")
+        label = sanitize_label(str(item.get("label") or f"Job_{idx}"), f"Job_{idx}")
+
+        in_drive_id = str(item.get("input_drive_id") or "").strip()
+        if in_drive_id:
+            in_spec = TargetSpec("gdrive_file", in_drive_id, in_drive_id)
+        else:
+            in_rel = str(item.get("input_rel_path") or "").strip()
+            if not in_rel:
+                raise ValueError(f"[{tag}] Manifest Bridge tidak memiliki input_rel_path atau input_drive_id.")
+            in_meta = wait_fn(
+                svc,
+                bridge_id,
+                in_rel,
+                expected_size=int(item.get("input_size_bytes") or 0),
+                expected_md5=str(item.get("input_md5") or ""),
+            )
+            in_spec = TargetSpec("gdrive_file", str(in_meta["id"]), in_rel)
+
+        out_drive_id = str(item.get("output_drive_id") or "").strip()
+        if out_drive_id:
+            out_spec = TargetSpec("gdrive_folder", out_drive_id, out_drive_id)
+        else:
+            out_rel = str(item.get("output_rel_path") or f"Jobs/{label}/output").strip()
+            out_meta = resolve_fn(svc, bridge_id, out_rel, expect_folder=True, create_missing_folders=True)
+            if not out_meta or not out_meta.get("id"):
+                raise RuntimeError(f"[{tag}] Gagal membuat atau menemukan folder output '{out_rel}' di Drive Bridge.")
+            out_spec = TargetSpec("gdrive_folder", str(out_meta["id"]), out_rel)
+
+        f_start, f_end = parse_frame_range(str(item.get("frame_range") or ""))
+        res_raw = item.get("resolution_scale")
+        res_ov = int(res_raw) if res_raw not in (None, "", 0, 100, "0", "100") else None
+        samp_raw = item.get("custom_samples")
+        samp_ov = int(samp_raw) if samp_raw and int(samp_raw) > 0 else None
+        guard = GuardConfig(
+            enabled=bool(item.get("safety_guard", True)),
+            max_crash_retries=max(0, int(item.get("max_crash_retries", 2))),
+            on_job_error=str(item.get("on_job_error") or "skip"),
+        )
+        resolved.append(
+            JobSpec(
+                tag=tag,
+                label=label,
+                input_spec=in_spec,
+                output_spec=out_spec,
+                preset=str(item.get("preset") or "opsi_a_studio"),
+                camera_mode=str(item.get("camera_mode") or "auto"),
+                frame_start=f_start,
+                frame_end=f_end,
+                guard=guard,
+                backup_to_drive_if_local_download=backup_to_drive_if_local_download,
+                zip_frames_for_download=zip_frames_for_download,
+                resolution_scale=res_ov,
+                custom_samples=samp_ov,
+                scene_name=str(item.get("scene_name") or "").strip(),
+            )
+        )
+    return resolved
+
+
 def run_from_colab_form(
     input_blend: str = "",
     output_folder: str = "",
@@ -116,6 +196,8 @@ def run_from_colab_form(
     backup_to_drive_if_local_download: bool = True,
     zip_frames_for_download: bool = False,
     quick_config: str = "",
+    auto_from_desktop_app: bool = True,
+    bridge_folder_name: str = "BlenderRenderStudio_Bridge",
 ) -> List[Dict[str, Any]]:
     """Entrypoint called from Blender_Render_Studio.ipynb Colab Form cell."""
     if not is_colab():
@@ -172,6 +254,7 @@ def run_from_colab_form(
     samp_ov = int(custom_samples) if custom_samples and int(custom_samples) > 0 else None
     sc_name = (scene_name or "").strip()
 
+    svc: Optional[Any] = None
     if (multi_job_queue or "").strip():
         jobs = parse_queue_text(
             multi_job_queue,
@@ -185,11 +268,7 @@ def run_from_colab_form(
             custom_samples=samp_ov,
             scene_name=sc_name,
         )
-    else:
-        if not (input_blend or "").strip() or not (output_folder or "").strip():
-            raise ValueError(
-                "Isi INPUT_BLEND dan OUTPUT_FOLDER (atau isi MULTI_JOB_QUEUE untuk antrean batch)."
-            )
+    elif (input_blend or "").strip() and (output_folder or "").strip():
         in_spec = parse_target(input_blend, role="input")
         out_spec = parse_target(output_folder, role="output")
         f_start, f_end = parse_frame_range(frame_range)
@@ -214,6 +293,36 @@ def run_from_colab_form(
                 scene_name=sc_name,
             )
         ]
+    elif auto_from_desktop_app:
+        from google.colab import auth
+
+        auth.authenticate_user()
+        svc = make_colab_drive_service()
+        bridge_id = find_drive_bridge_folder(svc, bridge_folder_name)
+        if not bridge_id:
+            raise RuntimeError(
+                f"Folder '{bridge_folder_name}' belum ditemukan di Google Drive akun Colab ini. "
+                "Pastikan Drive Bridge sudah diaktifkan di aplikasi Windows, lalu share folder "
+                f"'{bridge_folder_name}' (izin Editor) ke email Colab jika memakai akun Google berbeda."
+            )
+        manifest = read_drive_json_file(svc, bridge_id, "ACTIVE_QUEUE.json")
+        if not manifest or not manifest.get("jobs"):
+            raise RuntimeError(
+                f"File ACTIVE_QUEUE.json belum ditemukan atau kosong di '{bridge_folder_name}'. "
+                "Klik 'Kirim ke Drive & Buka Colab' di aplikasi Windows terlebih dahulu."
+            )
+        jobs = _resolve_bridge_manifest_jobs(
+            svc,
+            bridge_id,
+            manifest,
+            backup_to_drive_if_local_download=backup_to_drive_if_local_download,
+            zip_frames_for_download=zip_frames_for_download,
+        )
+        print(f"[AUTO_BRIDGE] Ditemukan {len(jobs)} job dari Aplikasi Desktop!", flush=True)
+    else:
+        raise ValueError(
+            "Isi INPUT_BLEND dan OUTPUT_FOLDER, isi QUICK_CONFIG/MULTI_JOB_QUEUE, atau aktifkan AUTO_FROM_DESKTOP_APP."
+        )
 
     _install_colab_apt_deps()
 
@@ -223,8 +332,7 @@ def run_from_colab_form(
         or (j.output_spec.kind == "colab_download" and j.backup_to_drive_if_local_download)
         for j in jobs
     )
-    svc = None
-    if need_drive:
+    if need_drive and svc is None:
         from google.colab import auth
 
         auth.authenticate_user()

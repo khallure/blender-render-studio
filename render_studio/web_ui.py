@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -14,9 +15,17 @@ import threading
 import time
 import urllib.parse
 import webbrowser
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional
 
 from . import COLAB_NOTEBOOK_URL, __version__
+from .bridge import (
+    detect_drive_roots,
+    ensure_bridge_folder,
+    load_desktop_settings,
+    save_desktop_settings,
+    scan_bridge_output_progress,
+    stage_jobs_for_colab_bridge,
+)
 from .cli import build_colab_instructions, generate_batch_script
 from .config import (
     GuardConfig,
@@ -32,6 +41,7 @@ from .engine import CancelledByUser, run_queue
 from .environment import (
     execute_post_render_action,
     get_live_hardware_stats,
+    install_blender_addon_to_local_blenders,
     run_doctor,
     scan_blend_folder,
 )
@@ -357,9 +367,38 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   th { color: var(--text-dim); font-weight: 600; }
   .dim { color: var(--text-dim); font-size: 11.5px; }
   .muted { color: var(--text-muted); font-size: 11.5px; }
+
+  /* Full-Window Drag & Drop Overlay */
+  .drop-overlay {
+    position: fixed; inset: 0; z-index: 90;
+    background: rgba(22, 22, 22, 0.88);
+    border: 2px dashed var(--accent);
+    display: flex; align-items: center; justify-content: center;
+    pointer-events: none;
+  }
+  .drop-card {
+    background: var(--surface); border: 1px solid var(--border-strong);
+    border-radius: 6px; padding: 18px 26px; text-align: center;
+  }
+  .bridge-bar {
+    display: grid; grid-template-columns: 1.3fr auto auto; gap: 8px; align-items: end;
+    background: #141414; border: 1px solid var(--border); border-radius: 4px;
+    padding: 9px 10px; margin-bottom: 8px;
+  }
+  @media (max-width: 820px) { .bridge-bar { grid-template-columns: 1fr; } }
+  .sync-box {
+    background: #141414; border: 1px solid var(--border); border-radius: 4px;
+    padding: 7px 10px; margin-top: 8px; font-size: 11.5px;
+  }
 </style>
 </head>
 <body>
+<div id="dropOverlay" class="drop-overlay hidden">
+  <div class="drop-card">
+    <div style="font-size:15px;font-weight:700;margin-bottom:4px;">Lepaskan file .blend atau folder di sini</div>
+    <div class="dim">Otomatis masuk Render Queue + siapkan folder output</div>
+  </div>
+</div>
 <div class="wrap">
   <!-- Top Application Bar -->
   <div class="topbar">
@@ -448,6 +487,9 @@ _HTML_PAGE = r"""<!DOCTYPE html>
                   <option value="stop">Hentikan Semua Antrean</option>
                 </select>
               </div>
+              <div style="border-top:1px solid var(--border);padding-top:8px;">
+                <button class="btn btn-sm" style="width:100%;" type="button" onclick="closeMenus(); installBlenderAddon()">Pasang Add-on ke Blender</button>
+              </div>
             </div>
           </div>
         </div>
@@ -460,34 +502,65 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         </div>
 
         <div id="colabActions" class="row hidden">
-          <button class="btn btn-primary" type="button" onclick="prepColab(true)">Salin Kode 1-Baris</button>
-          <button class="btn" type="button" onclick="downloadColabNotebook()">Unduh .ipynb Siap Pakai</button>
+          <button id="btnBridgeSend" class="btn btn-primary" type="button" onclick="stageAndOpenColab()">Kirim ke Drive &amp; Buka Colab</button>
           <a id="colabDirectLink" class="btn" href="__COLAB_URL__" target="_blank" rel="noopener">Buka Colab ↗</a>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Colab 1-Click Transfer Panel -->
+  <!-- Colab 1-Click Auto-Bridge & Manual Fallback Panel -->
   <div id="colabBox" class="panel hidden">
     <div class="panel-head">
-      <span class="panel-title">Transfer Setting ke Google Colab GPU (G4 / L4 / T4)</span>
       <div class="row">
-        <a id="colabOpenLink" class="btn btn-sm btn-primary" href="__COLAB_URL__" target="_blank" rel="noopener">Buka Colab ↗</a>
+        <span class="panel-title">Google Colab Auto-Bridge (Tanpa Copy-Paste)</span>
+        <span id="bridgeStatusBadge" class="status-dot"><span class="dot"></span>Memeriksa Drive...</span>
+      </div>
+      <div class="row">
+        <a id="colabOpenLink" class="btn btn-sm" href="__COLAB_URL__" target="_blank" rel="noopener">Buka Colab ↗</a>
       </div>
     </div>
     <div class="panel-body">
-      <div class="dim">
-        Cara tercepat agar setting Web UI langsung terbawa: klik <strong>Salin Kode 1-Baris</strong> lalu tempel di kolom <code>QUICK_CONFIG</code> pada Colab, atau klik <strong>Unduh .ipynb Siap Pakai</strong> untuk langsung dijalankan di Colab.
+      <div class="bridge-bar">
+        <div>
+          <label class="field-label">Lokasi Folder Drive Bridge (Google Drive Desktop di PC)</label>
+          <div class="row nowrap">
+            <select id="bridgeRootSelect" onchange="onBridgeSelectChange()"></select>
+            <button class="btn btn-sm" type="button" onclick="pickBridgeRoot()">Browse</button>
+          </div>
+        </div>
+        <button class="btn btn-sm btn-primary" type="button" onclick="activateBridge()">Aktifkan Bridge</button>
+        <button class="btn btn-sm" type="button" onclick="openBridgeFolder()">Buka Folder</button>
       </div>
-      <div id="colabWarn" class="notice notice-warn hidden" style="margin-top:8px; margin-bottom:4px;"></div>
-      <div id="colabQuickWrap" class="quick-box hidden">
-        <span id="colabQuickCode" class="quick-code"></span>
-        <button id="btnCopyQuick" class="btn btn-sm btn-primary" type="button" onclick="copyQuickCode()">Salin</button>
+
+      <div class="row" style="justify-content:space-between;">
+        <span id="bridgeHelpText" class="dim">
+          Drag-drop file <code>.blend</code> -&gt; klik <strong>Kirim ke Drive &amp; Buka Colab</strong> -&gt; di Colab tinggal klik <strong>Play (▶)</strong>.
+        </span>
+        <label class="check-label">
+          <input type="checkbox" id="bridgeAutoMirror" checked onchange="saveBridgeToggle()" /> Auto-salin hasil MP4 ke Folder Tujuan PC
+        </label>
       </div>
+
+      <div id="bridgeSyncBox" class="sync-box hidden"></div>
+
       <details style="margin-top:8px;">
-        <summary class="dim" style="cursor:pointer;">Lihat Detail Parameter Colab</summary>
-        <pre id="colabFields" class="console" style="margin-top:6px; min-height:60px;"></pre>
+        <summary class="dim" style="cursor:pointer;">Mode Manual (untuk PC tanpa Google Drive Desktop)</summary>
+        <div style="margin-top:8px;">
+          <div class="row" style="margin-bottom:8px;">
+            <button class="btn btn-sm" type="button" onclick="prepColab(true)">Salin Kode 1-Baris</button>
+            <button class="btn btn-sm" type="button" onclick="downloadColabNotebook()">Unduh .ipynb Siap Pakai</button>
+          </div>
+          <div id="colabWarn" class="notice notice-warn hidden" style="margin-bottom:6px;"></div>
+          <div id="colabQuickWrap" class="quick-box hidden">
+            <span id="colabQuickCode" class="quick-code"></span>
+            <button id="btnCopyQuick" class="btn btn-sm btn-primary" type="button" onclick="copyQuickCode()">Salin</button>
+          </div>
+          <details style="margin-top:6px;">
+            <summary class="dim" style="cursor:pointer;">Lihat Detail Parameter Colab</summary>
+            <pre id="colabFields" class="console" style="margin-top:6px; min-height:60px;"></pre>
+          </details>
+        </div>
       </details>
     </div>
   </div>
@@ -568,8 +641,10 @@ const PREFS_KEY = 'brs_ui_prefs_v21';
 let uiMode = 'local';
 let jobs = [];
 let pollTimer = null;
+let bridgePollTimer = null;
 let lastPreviewTs = 0;
 let lastState = 'IDLE';
+let bridgeState = { active: false, bridgeDir: '', roots: [] };
 
 function makeJob(partial = {}) {
   return {
@@ -631,6 +706,13 @@ function setMode(mode) {
   document.getElementById('colabActions').classList.toggle('hidden', uiMode !== 'colab');
   document.getElementById('postActionWrap').classList.toggle('hidden', uiMode !== 'local');
   document.getElementById('colabBox').classList.toggle('hidden', uiMode !== 'colab');
+  if (uiMode === 'colab') {
+    loadBridgeStatus();
+    if (!bridgePollTimer) bridgePollTimer = setInterval(loadBridgeStatus, 5000);
+  } else if (bridgePollTimer) {
+    clearInterval(bridgePollTimer);
+    bridgePollTimer = null;
+  }
   saveUiPrefs();
   renderJobs();
 }
@@ -1235,6 +1317,208 @@ async function loadHistory() {
     '</table>';
 }
 
+async function installBlenderAddon() {
+  const res = await fetch('/api/install-addon', { method: 'POST', body: '{}' });
+  const d = await res.json();
+  alert(res.ok ? (d.message || 'Add-on berhasil dipasang!') : (d.error || 'Gagal memasang add-on.'));
+}
+
+function addPathsToQueue(paths) {
+  if (!Array.isArray(paths) || !paths.length) return;
+  const blendFiles = paths.filter(p => String(p).toLowerCase().endsWith('.blend'));
+  if (!blendFiles.length) return;
+  if (jobs.length === 1 && !jobs[0].input && !jobs[0].output) jobs = [];
+  for (const p of blendFiles) {
+    const sep = p.includes('\\') ? '\\' : '/';
+    const cut = p.lastIndexOf(sep);
+    const dir = cut > 0 ? p.slice(0, cut) : '';
+    const base = p.slice(cut + 1).replace(/\.blend$/i, '');
+    const autoOut = (dir && base) ? (dir + sep + 'RENDER_' + base) : '';
+    jobs.push(makeJob({ label: base, input: p, output: autoOut }));
+  }
+  saveUiPrefs();
+  renderJobs();
+  validatePaths();
+}
+
+window.__onNativeDrop = function(paths) {
+  document.getElementById('dropOverlay').classList.add('hidden');
+  addPathsToQueue(paths);
+};
+
+(function setupDragOverlay() {
+  let dragDepth = 0;
+  document.addEventListener('dragenter', (e) => {
+    e.preventDefault();
+    dragDepth++;
+    document.getElementById('dropOverlay').classList.remove('hidden');
+  });
+  document.addEventListener('dragover', (e) => { e.preventDefault(); });
+  document.addEventListener('dragleave', (e) => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) document.getElementById('dropOverlay').classList.add('hidden');
+  });
+  document.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    document.getElementById('dropOverlay').classList.add('hidden');
+  });
+})();
+
+async function loadBridgeStatus() {
+  try {
+    const res = await fetch('/api/bridge/status');
+    if (!res.ok) return;
+    const d = await res.json();
+    bridgeState.active = Boolean(d.bridge_active);
+    bridgeState.bridgeDir = d.bridge_dir || '';
+    bridgeState.roots = d.detected_roots || [];
+
+    const sel = document.getElementById('bridgeRootSelect');
+    const prevVal = sel.value;
+    sel.innerHTML = '';
+    const opts = [];
+    bridgeState.roots.forEach(r => {
+      opts.push({ value: r.bridge_path, label: `${r.drive} (${r.bridge_path})${r.bridge_exists ? ' [Siap]' : ''}` });
+    });
+    if (bridgeState.bridgeDir && !opts.some(o => o.value.toLowerCase() === bridgeState.bridgeDir.toLowerCase())) {
+      opts.unshift({ value: bridgeState.bridgeDir, label: bridgeState.bridgeDir });
+    }
+    if (!opts.length) {
+      opts.push({ value: '', label: '-- Google Drive Desktop tidak terdeteksi (klik Browse) --' });
+    }
+    opts.forEach(o => {
+      const opt = document.createElement('option');
+      opt.value = o.value;
+      opt.textContent = o.label;
+      sel.appendChild(opt);
+    });
+    if (bridgeState.bridgeDir) sel.value = bridgeState.bridgeDir;
+    else if (prevVal && opts.some(o => o.value === prevVal)) sel.value = prevVal;
+
+    document.getElementById('bridgeAutoMirror').checked = Boolean(d.settings && d.settings.auto_mirror_to_local);
+    const badge = document.getElementById('bridgeStatusBadge');
+    if (bridgeState.active) {
+      badge.innerHTML = `<span class="dot dot-ok"></span>Aktif: ${escHtml(bridgeState.bridgeDir)}`;
+    } else if (bridgeState.roots.length) {
+      badge.innerHTML = `<span class="dot dot-bad"></span>Drive ditemukan — klik Aktifkan Bridge`;
+    } else {
+      badge.innerHTML = `<span class="dot dot-bad"></span>Drive Desktop belum dipilih`;
+    }
+
+    const syncBox = document.getElementById('bridgeSyncBox');
+    const prog = d.progress || {};
+    if (prog.has_active_queue && Array.isArray(prog.jobs) && prog.jobs.length) {
+      const lines = prog.jobs.map(j => {
+        const tot = j.frames_expected > 0 ? j.frames_expected : '?';
+        const vTxt = (j.videos_synced && j.videos_synced.length)
+          ? `Video siap (${escHtml(j.videos_synced.join(', '))})` + (j.mirrored_videos && j.mirrored_videos.length ? ' -> Tersalin ke PC ✓' : '')
+          : 'Menunggu video...';
+        return `<div><strong>[${escHtml(j.tag)}] ${escHtml(j.label)}</strong>: <span class="num">${j.frames_synced}/${tot}</span> frame tersinkron | ${vTxt}</div>`;
+      });
+      syncBox.innerHTML = `<div class="dim" style="margin-bottom:4px;">Sinkronisasi Live Colab (${escHtml(prog.created_at || '-')}):</div>` + lines.join('');
+      syncBox.classList.remove('hidden');
+      if (prog.latest_preview_path) pollStatus();
+    } else {
+      syncBox.classList.add('hidden');
+    }
+  } catch (e) {}
+}
+
+async function activateBridge(customRoot) {
+  const chosen = (customRoot !== undefined ? customRoot : document.getElementById('bridgeRootSelect').value).trim();
+  if (!chosen) {
+    alert('Pilih folder Google Drive terlebih dahulu lewat dropdown atau Browse.');
+    return false;
+  }
+  const res = await fetch('/api/bridge/config', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      bridge_root: chosen,
+      auto_mirror_to_local: document.getElementById('bridgeAutoMirror').checked,
+    })
+  });
+  const d = await res.json();
+  if (!res.ok) { alert(d.error || 'Gagal mengaktifkan Bridge'); return false; }
+  await loadBridgeStatus();
+  return true;
+}
+
+async function pickBridgeRoot() {
+  const res = await fetch('/api/pick-folder', { method: 'POST' });
+  const d = await res.json();
+  if (d.path) await activateBridge(d.path);
+}
+
+async function onBridgeSelectChange() {
+  const v = document.getElementById('bridgeRootSelect').value;
+  if (v) await activateBridge(v);
+}
+
+async function saveBridgeToggle() {
+  await fetch('/api/bridge/config', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      bridge_root: bridgeState.bridgeDir || document.getElementById('bridgeRootSelect').value || '',
+      auto_mirror_to_local: document.getElementById('bridgeAutoMirror').checked,
+    })
+  });
+}
+
+async function openBridgeFolder() {
+  const p = bridgeState.bridgeDir || document.getElementById('bridgeRootSelect').value;
+  if (!p) { alert('Bridge belum aktif.'); return; }
+  const res = await fetch('/api/open-folder', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p })
+  });
+  if (!res.ok) {
+    const d = await res.json();
+    alert(d.error || 'Folder Bridge belum ditemukan.');
+  }
+}
+
+async function stageAndOpenColab() {
+  const active = jobs.filter(j => j.enabled);
+  if (!active.length || active.some(j => !j.input.trim())) {
+    alert('Isi File .blend minimal pada 1 job aktif terlebih dahulu.');
+    return;
+  }
+  active.forEach(j => {
+    if (!j.output.trim() && j.input.includes('\\')) {
+      const cut = j.input.lastIndexOf('\\');
+      const base = j.input.slice(cut + 1).replace(/\.blend$/i, '');
+      j.output = j.input.slice(0, cut) + '\\RENDER_' + base;
+    }
+  });
+  if (active.some(j => !j.output.trim())) {
+    alert('Isi Folder Tujuan hasil render terlebih dahulu.');
+    return;
+  }
+  const bridgeRoot = (bridgeState.bridgeDir || document.getElementById('bridgeRootSelect').value || '').trim();
+  if (!bridgeRoot) {
+    alert('Pilih & aktifkan Folder Drive Bridge terlebih dahulu (atau gunakan Mode Manual di bawah).');
+    return;
+  }
+  const btn = document.getElementById('btnBridgeSend');
+  const origTxt = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Menyiapkan ke Drive...';
+  try {
+    const res = await fetch('/api/bridge/stage-and-open', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...buildPayload(), bridge_root: bridgeRoot, open_browser: true })
+    });
+    const d = await res.json();
+    if (!res.ok) { alert(d.error || 'Gagal mengirim ke Drive Bridge'); return; }
+    document.getElementById('bridgeHelpText').innerHTML =
+      `<strong>${d.staged_count} job siap di Drive!</strong> Google Drive Desktop sedang mengunggah di latar belakang — di tab Colab yang baru terbuka, langsung klik <strong>Play (▶)</strong>.`;
+    await loadBridgeStatus();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origTxt;
+  }
+}
+
 const savedPrefs = loadUiPrefs();
 if (savedPrefs && Array.isArray(savedPrefs.jobsDraft) && savedPrefs.jobsDraft.length) {
   jobs = savedPrefs.jobsDraft.map(x => makeJob(x));
@@ -1255,9 +1539,10 @@ pollStatus();
 
 
 class StudioState:
-    def __init__(self, state_dir: Optional[str] = None) -> None:
+    def __init__(self, state_dir: Optional[str] = None, desktop_mode: bool = False) -> None:
         self.lock = threading.Lock()
         self.store = SessionStore(state_dir=state_dir)
+        self.desktop_mode = bool(desktop_mode)
         self.running = False
         self.paused = False
         self.state = "IDLE"
@@ -1280,6 +1565,7 @@ class StudioState:
         with self.lock:
             return {
                 "version": __version__,
+                "desktop_mode": self.desktop_mode,
                 "colab_url": COLAB_NOTEBOOK_URL,
                 "running": self.running,
                 "paused": self.paused or self.pause_event.is_set(),
@@ -1335,7 +1621,13 @@ def _pick_via_subprocess(mode: str) -> str:
         )
         + "print(p or '')"
     )
-    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     return (res.stdout or "").strip()
 
 
@@ -1426,14 +1718,97 @@ def _get_lan_ip() -> str:
         return "127.0.0.1"
 
 
+def _resolve_bridge_state(state_dir: str) -> tuple[Dict[str, Any], List[Dict[str, Any]], str]:
+    cfg = load_desktop_settings(state_dir=state_dir)
+    roots = detect_drive_roots()
+    bridge_dir = ""
+    saved_root = (cfg.get("bridge_root") or "").strip()
+    if saved_root and os.path.isdir(saved_root):
+        bridge_dir = saved_root
+    if not bridge_dir:
+        for r in roots:
+            if r.get("bridge_exists") and os.path.isdir(str(r.get("bridge_path") or "")):
+                bridge_dir = str(r["bridge_path"])
+                break
+    return cfg, roots, bridge_dir
+
+
+def _bridge_status_payload(state: StudioState) -> Dict[str, Any]:
+    cfg, roots, bridge_dir = _resolve_bridge_state(state.store.state_dir)
+    active = bool(bridge_dir and os.path.isdir(bridge_dir))
+    if active:
+        progress = scan_bridge_output_progress(
+            bridge_dir,
+            auto_mirror=bool(cfg.get("auto_mirror_to_local", True)),
+            mirror_frames=bool(cfg.get("mirror_frames", False)),
+        )
+        prev_p = str(progress.get("latest_preview_path") or "")
+        if prev_p and os.path.isfile(prev_p):
+            try:
+                pmt = os.path.getmtime(prev_p)
+                with state.lock:
+                    if (not state.running) and pmt > state.preview_ts:
+                        tmp_prev = state.latest_preview_path + ".tmp"
+                        shutil.copy2(prev_p, tmp_prev)
+                        os.replace(tmp_prev, state.latest_preview_path)
+                        state.preview_ts = pmt
+                        state.preview_label = "Colab Bridge (Terbaru)"
+            except OSError:
+                pass
+    else:
+        progress = {
+            "has_active_queue": False,
+            "created_at": "",
+            "jobs": [],
+            "total_frames_synced": 0,
+            "total_frames_expected": 0,
+            "latest_preview_path": "",
+            "all_videos_ready": False,
+        }
+    return {
+        "ok": True,
+        "bridge_active": active,
+        "bridge_dir": bridge_dir,
+        "settings": cfg,
+        "detected_roots": roots,
+        "progress": progress,
+    }
+
+
 def create_server(
     port: int = 8765,
     lan_mode: bool = False,
     state_dir: Optional[str] = None,
     pin: Optional[str] = None,
+    native_picker: Optional[Callable[[str], str]] = None,
+    desktop_mode: bool = False,
 ) -> ThreadingHTTPServer:
-    state = StudioState(state_dir=state_dir)
+    state = StudioState(state_dir=state_dir, desktop_mode=desktop_mode)
     lan_pin = pin or (f"{secrets.randbelow(10000):04d}" if lan_mode else "")
+
+    def _pick_path(mode: str) -> str:
+        if native_picker is not None:
+            return native_picker(mode) or ""
+        if getattr(sys, "frozen", False):
+            import tkinter as tk
+            from tkinter import filedialog
+
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            try:
+                if mode == "file":
+                    return (
+                        filedialog.askopenfilename(
+                            title="Pilih File Blender (.blend)",
+                            filetypes=[("Blender", "*.blend"), ("All", "*.*")],
+                        )
+                        or ""
+                    )
+                return filedialog.askdirectory(title="Pilih Folder") or ""
+            finally:
+                root.destroy()
+        return _pick_via_subprocess(mode)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -1515,6 +1890,8 @@ def create_server(
                 self._send_json({"history": state.store.load_history()})
             elif path == "/api/notifier":
                 self._send_json(state.store.load_notifier_config())
+            elif path == "/api/bridge/status":
+                self._send_json(_bridge_status_payload(state))
             elif path == "/api/logs.txt":
                 with state.lock:
                     txt = "\n".join(state.logs) + "\n"
@@ -1549,9 +1926,9 @@ def create_server(
                 return
 
             if path == "/api/pick-file":
-                self._send_json({"path": _pick_via_subprocess("file")})
+                self._send_json({"path": _pick_path("file")})
             elif path == "/api/pick-folder":
-                self._send_json({"path": _pick_via_subprocess("folder")})
+                self._send_json({"path": _pick_path("folder")})
             elif path == "/api/open-folder":
                 if lan_mode:
                     self._send_json(
@@ -1582,12 +1959,46 @@ def create_server(
             elif path == "/api/scan-folder":
                 try:
                     data = self._read_json()
-                    folder = str(data.get("folder") or "").strip() or _pick_via_subprocess("folder")
+                    folder = str(data.get("folder") or "").strip() or _pick_path("folder")
                     if not folder:
                         self._send_json({"folder": "", "files": []})
                         return
                     files = scan_blend_folder(folder, recursive=bool(data.get("recursive", False)))
                     self._send_json({"folder": folder, "files": files})
+                except Exception as e:
+                    self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+            elif path == "/api/bridge/config":
+                try:
+                    data = self._read_json()
+                    save_data = dict(data)
+                    raw_root = str(data.get("bridge_root") or "").strip()
+                    if raw_root:
+                        save_data["bridge_root"] = ensure_bridge_folder(raw_root)
+                    save_desktop_settings(save_data, state_dir=state.store.state_dir)
+                    self._send_json(_bridge_status_payload(state))
+                except Exception as e:
+                    self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+            elif path == "/api/bridge/stage-and-open":
+                try:
+                    data = self._read_json()
+                    jobs = _parse_jobs_from_payload(data)
+                    raw_root = str(data.get("bridge_root") or "").strip()
+                    if raw_root:
+                        bridge_dir = ensure_bridge_folder(raw_root)
+                        save_desktop_settings({"bridge_root": bridge_dir}, state_dir=state.store.state_dir)
+                    else:
+                        _, _, bridge_dir = _resolve_bridge_state(state.store.state_dir)
+                    if not bridge_dir:
+                        raise ValueError("Pilih & aktifkan folder Google Drive Bridge terlebih dahulu.")
+                    res = stage_jobs_for_colab_bridge(jobs, bridge_dir)
+                    if data.get("open_browser", True):
+                        webbrowser.open(COLAB_NOTEBOOK_URL)
+                    self._send_json(res)
+                except Exception as e:
+                    self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+            elif path == "/api/install-addon":
+                try:
+                    self._send_json(install_blender_addon_to_local_blenders())
                 except Exception as e:
                     self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
             elif path == "/api/validate-jobs":
@@ -1794,11 +2205,14 @@ def create_server(
             else:
                 self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
+    class _StudioHTTPServer(ThreadingHTTPServer):
+        allow_reuse_address = sys.platform != "win32"
+
     bind_host = "0.0.0.0" if lan_mode else "127.0.0.1"
     try:
-        srv = ThreadingHTTPServer((bind_host, port), Handler)
+        srv: ThreadingHTTPServer = _StudioHTTPServer((bind_host, port), Handler)
     except OSError:
-        srv = ThreadingHTTPServer((bind_host, 0), Handler)
+        srv = _StudioHTTPServer((bind_host, 0), Handler)
     setattr(srv, "lan_pin", lan_pin)
     setattr(srv, "lan_mode", lan_mode)
     return srv

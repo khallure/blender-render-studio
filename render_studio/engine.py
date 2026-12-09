@@ -8,6 +8,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -46,7 +47,15 @@ class CancelledByUser(Exception):
     pass
 
 
+_SUBPROC_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
 def _script_path(name: str) -> str:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = os.path.join(meipass, "render_studio", "blender_scripts", name)
+        if os.path.isfile(bundled):
+            return bundled
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "blender_scripts", name)
 
 
@@ -359,6 +368,7 @@ def _encode_unit_video(
             ],
             capture_output=True,
             text=True,
+            creationflags=_SUBPROC_FLAGS,
         )
         if mix.returncode != 0 or not os.path.isfile(audio_wav) or os.path.getsize(audio_wav) <= 1024:
             audio_wav = None
@@ -412,12 +422,13 @@ def _encode_unit_video(
     if audio_wav:
         ff.extend(["-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-shortest"])
     ff.extend(["-movflags", "+faststart", mp4_local])
-    subprocess.run(ff, check=True, capture_output=True, text=True)
+    subprocess.run(ff, check=True, capture_output=True, text=True, creationflags=_SUBPROC_FLAGS)
 
     bd = subprocess.run(
         [ffmpeg_bin, "-i", mp4_local, "-vf", "blackdetect=d=0.05:pix_th=0.05", "-f", "null", "-"],
         capture_output=True,
         text=True,
+        creationflags=_SUBPROC_FLAGS,
     )
     ex_v = storage.list_files(videos_root_ref)
     mn_mp4 = f"{uname}_master.mp4"
@@ -506,6 +517,7 @@ def run_job(
             capture_output=True,
             text=True,
             env=env,
+            creationflags=_SUBPROC_FLAGS,
         )
         if ares.returncode != 0 or not os.path.isfile(audit_path):
             err_tail = ((ares.stderr or "") + "\n" + (ares.stdout or ""))[-800:]
@@ -604,7 +616,7 @@ def run_job(
                 str(bench_frame),
             ] + override_args
 
-            bproc = subprocess.run(bcmd, capture_output=True, text=True)
+            bproc = subprocess.run(bcmd, capture_output=True, text=True, creationflags=_SUBPROC_FLAGS)
             mb = re.search(r"BENCH_READY\|([^|]+)\|(-?\d+)\|([\d.]+)", bproc.stdout or "")
             if bproc.returncode != 0 or not mb:
                 err_b = ((bproc.stderr or "") + "\n" + (bproc.stdout or ""))[-800:]
@@ -721,7 +733,14 @@ def run_job(
                 futs = []
                 lq: queue.Queue[Optional[str]] = queue.Queue()
                 _sync_pause_flag(pause_event, pause_flag)
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    creationflags=_SUBPROC_FLAGS,
+                )
 
                 def _read_stdout() -> None:
                     try:

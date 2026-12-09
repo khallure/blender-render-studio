@@ -14,6 +14,9 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 
+_SUBPROC_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
 def is_colab() -> bool:
     if os.environ.get("COLAB_RELEASE_TAG") or os.environ.get("COLAB_GPU"):
         return True
@@ -50,6 +53,7 @@ def detect_gpu() -> Dict[str, Any]:
             capture_output=True,
             text=True,
             timeout=10,
+            creationflags=_SUBPROC_FLAGS,
         )
         raw = (res.stdout or "").strip()
         if res.returncode != 0 or not raw:
@@ -137,6 +141,7 @@ def _read_blend_header(blend_path: str) -> bytes:
                 [zstd_bin, "-dc", blend_path],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                creationflags=_SUBPROC_FLAGS,
             )
             try:
                 hdr = proc.stdout.read(64) if proc.stdout else b""
@@ -163,7 +168,7 @@ def detect_blend_version(blend_path: str) -> Tuple[int, int]:
 
 def _probe_blender_version(exe_path: str) -> Optional[Tuple[int, int, int, str]]:
     try:
-        res = subprocess.run([exe_path, "--version"], capture_output=True, text=True, timeout=15)
+        res = subprocess.run([exe_path, "--version"], capture_output=True, text=True, timeout=15, creationflags=_SUBPROC_FLAGS)
         out = (res.stdout or "") + "\n" + (res.stderr or "")
         m = re.search(r"Blender\s+(\d+)\.(\d+)(?:\.(\d+))?", out)
         if m:
@@ -432,6 +437,7 @@ def get_live_hardware_stats() -> Dict[str, Any]:
             capture_output=True,
             text=True,
             timeout=6,
+            creationflags=_SUBPROC_FLAGS,
         )
         raw = (res.stdout or "").strip()
         if res.returncode == 0 and raw:
@@ -506,5 +512,80 @@ def execute_post_render_action(action: str, dry_run: bool = False) -> str:
 
     cmd_str = " ".join(cmd)
     if not dry_run:
-        subprocess.Popen(cmd)
+        subprocess.Popen(cmd, creationflags=_SUBPROC_FLAGS)
     return cmd_str
+
+
+def find_addon_source_path() -> Optional[str]:
+    """Locate send_to_render_studio.py in frozen bundle or source repository."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    candidates: List[str] = []
+    if meipass:
+        candidates.append(os.path.join(meipass, "blender_addon", "send_to_render_studio.py"))
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    candidates.append(os.path.join(repo_root, "blender_addon", "send_to_render_studio.py"))
+    for p in candidates:
+        if os.path.isfile(p):
+            return os.path.abspath(p)
+    return None
+
+
+def _default_blender_config_root() -> str:
+    sys_name = platform.system()
+    if sys_name == "Windows":
+        base = os.environ.get("APPDATA") or os.path.expanduser(r"~\AppData\Roaming")
+        return os.path.join(base, "Blender Foundation", "Blender")
+    if sys_name == "Darwin":
+        return os.path.expanduser("~/Library/Application Support/Blender")
+    return os.path.expanduser("~/.config/blender")
+
+
+def install_blender_addon_to_local_blenders(
+    addon_src_path: Optional[str] = None,
+    config_root: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Copy send_to_render_studio.py into detected local Blender user addon directories."""
+    src = addon_src_path or find_addon_source_path()
+    if not src or not os.path.isfile(src):
+        raise FileNotFoundError("File add-on 'send_to_render_studio.py' tidak ditemukan.")
+
+    cfg_root = os.path.abspath(os.path.expanduser(config_root or _default_blender_config_root()))
+    versions: List[str] = []
+
+    if os.path.isdir(cfg_root):
+        for entry in os.scandir(cfg_root):
+            if entry.is_dir() and re.fullmatch(r"\d+\.\d+", entry.name):
+                versions.append(entry.name)
+
+    if config_root is None or not versions:
+        for bl in find_local_blenders():
+            ver = str(bl.get("version") or "")
+            m = re.match(r"(\d+\.\d+)", ver)
+            if m and m.group(1) not in versions:
+                versions.append(m.group(1))
+
+    versions = sorted(set(versions), key=lambda v: [int(x) for x in v.split(".")], reverse=True)
+    if not versions:
+        raise FileNotFoundError(
+            "Blender lokal belum ditemukan di PC ini. Install Blender terlebih dahulu atau pasang file "
+            f"'{src}' secara manual via Edit -> Preferences -> Add-ons."
+        )
+
+    installed: List[str] = []
+    for ver in versions:
+        addon_dir = os.path.join(cfg_root, ver, "scripts", "addons")
+        os.makedirs(addon_dir, exist_ok=True)
+        dst = os.path.join(addon_dir, "send_to_render_studio.py")
+        shutil.copy2(src, dst)
+        installed.append(dst)
+
+    ver_str = ", ".join(versions)
+    return {
+        "ok": True,
+        "installed": installed,
+        "versions": versions,
+        "message": (
+            f"Add-on berhasil dipasang ke Blender {ver_str}! "
+            "Buka Blender -> Edit -> Preferences -> Add-ons -> centang 'Render Studio Bridge'."
+        ),
+    }

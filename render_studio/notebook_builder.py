@@ -44,17 +44,18 @@ def build_notebook(prefill: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     auto_disc = _py_bool(p.get("AUTO_DISCONNECT_WHEN_DONE", True), True)
     bk_drive = _py_bool(p.get("BACKUP_TO_DRIVE_IF_LOCAL_DOWNLOAD", True), True)
     zip_frames = _py_bool(p.get("ZIP_FRAMES_FOR_DOWNLOAD", False), False)
+    auto_desktop = _py_bool(p.get("AUTO_FROM_DESKTOP_APP", True), True)
     repo_branch = _py_str(p.get("REPO_BRANCH") or "main")
 
     cell0_md = [
         "# 🎬 Blender Render Studio (1-Klik Cloud GPU)\n",
         "\n",
-        "Render file `.blend` Anda di komputer mana saja tanpa install Blender atau setting ulang.\n",
+        "Render file `.blend` Anda dengan Google Colab GPU tanpa setting ulang atau copy-paste link.\n",
         "\n",
-        "### Cara Pakai (3 Langkah)\n",
-        "1. **Pilih GPU terbaik:** menu `Runtime` -> `Change runtime type` -> pilih **G4** (tercepat), **L4**, atau **T4** (hemat CU). *Hindari A100/V100 (tidak punya RT Cores) & jangan pilih TPU.*\n",
-        "2. **Isi Form di Sel 1:** tempel kode `QUICK_CONFIG` dari Web UI lokal, atau isi langsung link/ID Google Drive (`UPLOAD_LOKAL` / `DOWNLOAD_LOKAL`).\n",
-        "3. **Klik tombol Play (▶):** jika memakai Google Drive, klik **Allow** saat jendela izin Google muncul. Runtime otomatis mati ketika antrean selesai.\n",
+        "### Cara Pakai Paling Simpel (Aplikasi Windows + 1-Klik Play)\n",
+        "1. Di aplikasi **Blender Render Studio** (Windows), drag-drop `.blend` → pilih **Google Colab GPU** → klik **Kirim ke Drive & Buka Colab**.\n",
+        "2. Di Colab, pastikan runtime memakai GPU (`Runtime` -> `Change runtime type` -> **G4**, **L4**, atau **T4**).\n",
+        "3. Langsung klik tombol **Play (▶)** pada Sel 1 di bawah dan klik **Allow** saat jendela izin Drive muncul — Colab otomatis membaca antrean dari `BlenderRenderStudio_Bridge`!\n",
         "\n",
         "| GPU Colab | Kecepatan Blender Cycles | Estimasi Biaya CU | Rekomendasi |\n",
         "| :--- | :--- | :--- | :--- |\n",
@@ -64,9 +65,10 @@ def build_notebook(prefill: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         "| **A100 / V100** | Boros untuk raytracing | ~10.5+ CU/jam | **Hindari** (0 RT Cores) |\n",
     ]
 
-    cell1_code = f'''#@title 🎬 Blender Render Studio — Isi File & Folder Lalu Klik Play ▶ {{ display-mode: "form" }}
-#@markdown ### 0. Tempel Cepat dari Web Lokal (Opsional — 1 baris isi semua setting)
-#@markdown Jika sudah mengatur antrean di Web UI lokal (`Salin Kode 1-Baris`), tempel kodenya (`BRS1:...`) di bawah ini dan biarkan kolom lain kosong.
+    cell1_code = f'''#@title 🎬 Blender Render Studio — Langsung Klik Play ▶ {{ display-mode: "form" }}
+#@markdown ### 0. Mode Otomatis dari Aplikasi Windows (1-Klik Play!)
+#@markdown Jika dicentang & kolom di bawah dibiarkan kosong, Colab otomatis membaca antrean dari folder `BlenderRenderStudio_Bridge` di Google Drive Anda.
+AUTO_FROM_DESKTOP_APP = {auto_desktop} #@param {{type:"boolean"}}
 QUICK_CONFIG = {quick_cfg} #@param {{type:"string"}}
 
 #@markdown ---
@@ -123,6 +125,7 @@ if REPO_DIR not in sys.path:
 from render_studio.colab_entry import run_from_colab_form
 
 run_from_colab_form(
+    auto_from_desktop_app=AUTO_FROM_DESKTOP_APP,
     quick_config=QUICK_CONFIG,
     input_blend=INPUT_BLEND,
     output_folder=OUTPUT_FOLDER,
