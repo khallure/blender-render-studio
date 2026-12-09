@@ -74,11 +74,14 @@ def _sync_pause_flag(pause_event: Optional[threading.Event], flag_path: str) -> 
 def _copy_preview(src_path: str, preview_out_path: Optional[str]) -> str:
     if not preview_out_path or not os.path.isfile(src_path):
         return src_path
-    os.makedirs(os.path.dirname(os.path.abspath(preview_out_path)), exist_ok=True)
-    tmp = preview_out_path + ".tmp"
-    shutil.copy2(src_path, tmp)
-    os.replace(tmp, preview_out_path)
-    return preview_out_path
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(preview_out_path)), exist_ok=True)
+        tmp = f"{preview_out_path}.{os.getpid()}.tmp"
+        shutil.copy2(src_path, tmp)
+        os.replace(tmp, preview_out_path)
+        return preview_out_path
+    except OSError:
+        return src_path
 
 
 def compute_png_mean_luma(png_path: str) -> float:
@@ -320,15 +323,6 @@ def _guard_stop(
         "extra": extra or {},
         "utc": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
-    try:
-        storage.upsert_bytes(
-            storage.root_ref,
-            "00_STOP_REPORT.json",
-            json.dumps(report, indent=2).encode("utf-8"),
-            "application/json",
-        )
-    except Exception as e:
-        _emit(event_cb, "warn", f"WARN_STOP_REPORT={e}")
     _emit(
         event_cb,
         "guard_stop",
@@ -353,6 +347,7 @@ def _encode_unit_video(
     has_vse_audio: bool,
     work_dir: str,
     event_cb: Optional[Callable[[Dict[str, Any]], None]],
+    videos_dir_name: str = "videos",
 ) -> None:
     audio_wav: Optional[str] = None
     if has_vse_audio:
@@ -376,7 +371,7 @@ def _encode_unit_video(
             ex_v = storage.list_files(videos_root_ref)
             wn = f"{uname}_audio.wav"
             storage.upload_file(videos_root_ref, wn, audio_wav, ex_v.get(wn, {}).get("id"), "audio/wav", wn not in ex_v)
-            _emit(event_cb, "info", f"[{tag}:{uname}] AUDIO_UPLOADED=02_VIDEOS/{wn}")
+            _emit(event_cb, "info", f"[{tag}:{uname}] AUDIO_UPLOADED={videos_dir_name}/{wn}")
 
     mp4_local = os.path.join(work_dir, f"{tag}_{uname}_master.mp4")
     fps_s = f"{max(1.0, fps):.4f}".rstrip("0").rstrip(".")
@@ -436,7 +431,7 @@ def _encode_unit_video(
     _emit(
         event_cb,
         "video",
-        f"[{tag}:{uname}] VIDEO_UPLOADED=02_VIDEOS/{mn_mp4} | blackdetect={'black_start' in (bd.stderr or '')}",
+        f"[{tag}:{uname}] VIDEO_UPLOADED={videos_dir_name}/{mn_mp4} | blackdetect={'black_start' in (bd.stderr or '')}",
     )
 
     for tmp_p in (mp4_local, audio_wav, concat_file):
@@ -530,7 +525,6 @@ def run_job(
         with open(audit_path, "rb") as fh:
             audit_bytes = fh.read()
         audit = json.loads(audit_bytes.decode("utf-8"))
-        storage.upsert_bytes(storage.root_ref, "00_SCENE_AUDIT.json", audit_bytes, "application/json")
         _emit(
             event_cb,
             "audit",
@@ -629,7 +623,6 @@ def run_job(
 
             bp, bf, bs = mb.group(1), int(mb.group(2)), float(mb.group(3))
             bsz = os.path.getsize(bp)
-            storage.upload_file(storage.root_ref, "00_BENCHMARK_PREVIEW" + os.path.splitext(bp)[1], bp, None, "image/png", False)
             luma = compute_png_mean_luma(bp) if bp.lower().endswith(".png") and bsz > 1024 else 99.0
             shown_bp = _copy_preview(bp, preview_out_path) if bp.lower().endswith(".png") else bp
             _emit(
@@ -655,14 +648,14 @@ def run_job(
                     None, event_cb,
                 )
 
-        frames_root_ref = storage.ensure_folder(storage.root_ref, "01_FRAMES")
-        videos_root_ref = storage.ensure_folder(storage.root_ref, "02_VIDEOS")
-        logs_root_ref = storage.ensure_folder(storage.root_ref, "03_LOGS_AND_STATE")
+        frames_dir_name = "01_FRAMES" if storage.find_folder(storage.root_ref, "01_FRAMES") else "frames"
+        videos_dir_name = "02_VIDEOS" if storage.find_folder(storage.root_ref, "02_VIDEOS") else "videos"
+        frames_root_ref = storage.ensure_folder(storage.root_ref, frames_dir_name)
+        videos_root_ref = storage.ensure_folder(storage.root_ref, videos_dir_name)
 
         orig_fmt = audit.get("file_format", "PNG")
         ext = ".exr" if (preset_cfg.get("preserve_exr", True) and "OPEN_EXR" in orig_fmt) else ".png"
         ffmpeg_bin = find_ffmpeg()
-        state_doc: Dict[str, Any] = {"project": job.tag, "label": job.label, "units": {}, "status": "RUNNING", "updated_at": ""}
 
         for u in units:
             if cancel_event and cancel_event.is_set():
@@ -758,7 +751,6 @@ def run_job(
                 threading.Thread(target=_read_stdout, daemon=True).start()
                 g_reason: Optional[str] = None
                 g_frame: Optional[int] = None
-                state_fid: Optional[str] = None
                 is_paused = False
                 done_attempt = 0
 
@@ -769,7 +761,7 @@ def run_job(
                             _terminate_proc(proc)
                             for fut in futs:
                                 fut.result()
-                            raise CancelledByUser("Dihentikan oleh user.")
+                            raise CancelledByUser("Cancelled by user.")
 
                         wd = job.guard.first_frame_watchdog_sec if (done_total == 0 and not job.guard.enabled) else job.guard.frame_watchdog_sec
                         poll_s = min(1.5, wd) if (cancel_event or pause_event) else wd
@@ -793,17 +785,23 @@ def run_job(
                         stripped = line.strip()
                         if stripped == "PAUSED_WAITING":
                             is_paused = True
-                            _emit(event_cb, "pause", f"[{job.tag}:{uname}] PAUSED_WAITING (menunggu Resume...)")
+                            _emit(event_cb, "pause", f"[{job.tag}:{uname}] PAUSED_WAITING (waiting for Resume...)")
                             continue
                         if stripped == "RESUMED_RUNNING":
                             is_paused = False
-                            _emit(event_cb, "resume", f"[{job.tag}:{uname}] RESUMED_RUNNING (melanjutkan render...)")
+                            _emit(event_cb, "resume", f"[{job.tag}:{uname}] RESUMED_RUNNING (resuming render...)")
                             continue
                         if "RAYTRACED_DEVICE=" in line or "Error" in line or "Traceback" in line:
                             _emit(event_cb, "blender_log", line.rstrip("\r\n"))
 
                         if line.startswith("FRAME_START|"):
                             cur_frame = int(stripped.split("|")[1])
+                            if done_attempt == 0:
+                                _emit(
+                                    event_cb,
+                                    "info",
+                                    f"[{job.tag}:{uname}] Starting frame {cur_frame} (preparing GPU & scene)...",
+                                )
                         elif line.startswith("FRAME_READY|"):
                             _, fp, fn, fnum_s, dt_s = stripped.split("|")
                             fnum_i, dt_f = int(fnum_s), float(dt_s)
@@ -848,21 +846,20 @@ def run_job(
                             total_existing_now = len(all_frames) - rem_frames
                             pct_now = int(100 * total_existing_now / max(1, len(all_frames)))
 
-                            if done_attempt % 5 == 0 or done_attempt == len(missing) or len(missing) <= 10:
-                                _emit(
-                                    event_cb,
-                                    "progress",
-                                    f"[{job.tag}:{uname}] {total_existing_now}/{len(all_frames)} (frame {fnum_i}) | "
-                                    f"el {(time.time()-t_unit_start)/60:.1f}m | last {dt_f:.2f}s | avg {avg:.2f}s | ETA {rem:.1f}m",
-                                    done=total_existing_now,
-                                    total=len(all_frames),
-                                    frame=fnum_i,
-                                    last_sec=dt_f,
-                                    avg_sec=avg,
-                                    eta_min=rem,
-                                    unit=uname,
-                                    preview_path=shown_fp,
-                                )
+                            _emit(
+                                event_cb,
+                                "progress",
+                                f"[{job.tag}:{uname}] {total_existing_now}/{len(all_frames)} (frame {fnum_i}) | "
+                                f"el {(time.time()-t_unit_start)/60:.1f}m | last {dt_f:.2f}s | avg {avg:.2f}s | ETA {rem:.1f}m",
+                                done=total_existing_now,
+                                total=len(all_frames),
+                                frame=fnum_i,
+                                last_sec=dt_f,
+                                avg_sec=avg,
+                                eta_min=rem,
+                                unit=uname,
+                                preview_path=shown_fp,
+                            )
 
                             if notifier and len(all_frames) >= 4:
                                 for ms in (25, 50, 75):
@@ -874,27 +871,8 @@ def run_job(
                                         else:
                                             notifier.send_message(cap)
 
-                            if done_total % 20 == 0 or done_attempt == len(missing):
-                                state_doc["units"][uname] = {
-                                    "done_this_run": done_total,
-                                    "last_frame": fnum_i,
-                                    "remaining": rem_frames,
-                                }
-                                state_doc["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                                try:
-                                    r_st = storage.upsert_bytes(
-                                        logs_root_ref,
-                                        "render_state.json",
-                                        json.dumps(state_doc, indent=2).encode("utf-8"),
-                                        "application/json",
-                                        state_fid,
-                                    )
-                                    state_fid = r_st.get("id", state_fid)
-                                except Exception as se:
-                                    _emit(event_cb, "warn", f"WARN_STATE={se}")
-
                             if shutil.disk_usage(active_work).free < 2 * 1024**3:
-                                _emit(event_cb, "warn", f"[{job.tag}] WARN_DISK_LOW: sisa disk kerja < 2 GB.")
+                                _emit(event_cb, "warn", f"[{job.tag}] WARN_DISK_LOW: working disk free space < 2 GB.")
 
                     rc = proc.wait()
                     for fut in futs:
@@ -916,7 +894,7 @@ def run_job(
                 can_retry = (not non_retryable) and (attempt < max_attempts - 1)
                 if can_retry:
                     msg_r = (
-                        f"[{job.tag}:{uname}] Blender terhenti ({err_reason}) di frame {err_frame} — "
+                        f"[{job.tag}:{uname}] Blender stopped ({err_reason}) at frame {err_frame} — "
                         f"auto-retry {attempt + 1}/{max_attempts - 1}..."
                     )
                     _emit(event_cb, "retry", msg_r, attempt=attempt + 1, reason=err_reason, frame=err_frame)
@@ -968,6 +946,7 @@ def run_job(
                     audit.get("vse_audio_strips", 0) > 0,
                     active_work,
                     event_cb,
+                    videos_dir_name=videos_dir_name,
                 )
             elif len(ok_frames) == len(all_frames) and ext == ".png" and not ffmpeg_bin:
                 _emit(event_cb, "warn", f"[{job.tag}:{uname}] FFmpeg tidak ditemukan; frame PNG selesai tanpa MP4.")
@@ -1010,9 +989,6 @@ def run_job(
                 f"{job.tag}_VERIFY[{uname}]: frames={ok}/{len(all_frames)} | mp4={mp4_name} ({mp4_sz/1048576:.2f} MB) | OK={u_ok}",
             )
 
-        storage.upsert_bytes(
-            storage.root_ref, "00_FINAL_SUMMARY.json", json.dumps(summary, indent=2).encode("utf-8"), "application/json"
-        )
         _emit(
             event_cb,
             "done",

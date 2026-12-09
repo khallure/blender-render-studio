@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "blender-render-studio"
-version = "3.1.0"
+version = "3.1.1"
 description = "Portable, hybrid Blender render studio for Google Colab GPU and Local PC with local or Google Drive I/O."
 readme = "README.md"
 license = { text = "MIT" }

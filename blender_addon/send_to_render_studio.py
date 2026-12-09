@@ -1,10 +1,10 @@
 bl_info = {
     "name": "Blender Render Studio Bridge",
     "author": "Rakha Achmad",
-    "version": (2, 0, 0),
+    "version": (3, 1, 1),
     "blender": (4, 0, 0),
     "location": "Properties > Render > Blender Render Studio",
-    "description": "Kirim project .blend langsung dari dalam Blender (Pack All + Save) ke Blender Render Studio UI atau Google Colab GPU.",
+    "description": "Send .blend projects directly from Blender (Pack All + Save) to Blender Render Studio or Google Colab GPU.",
     "category": "Render",
 }
 
@@ -24,32 +24,32 @@ COLAB_NOTEBOOK_URL = (
 
 class BRSSettings(bpy.types.PropertyGroup):
     auto_pack_and_save: bpy.props.BoolProperty(
-        name="Pack Tekstur + Save Otomatis",
-        description="Kemas semua tekstur/gambar ke dalam .blend dan simpan dulu supaya tidak hilang saat render",
+        name="Auto Pack Textures & Save",
+        description="Pack external textures/images into .blend and save before queueing",
         default=True,
     )
     output_folder: bpy.props.StringProperty(
-        name="Folder Tujuan",
-        description="Path folder PC lokal, G:\\My Drive, atau link Folder Google Drive",
+        name="Output Folder",
+        description="Local PC path, G:\\My Drive folder, or Google Drive folder link",
         subtype="DIR_PATH",
         default="",
     )
     preset: bpy.props.EnumProperty(
-        name="Preset Kualitas",
+        name="Quality Preset",
         items=[
-            ("opsi_a_studio", "Opsi A Studio (128 samples, 16-bit AgX)", ""),
-            ("draft_fast", "Draft Cepat (48 samples, 8-bit)", ""),
+            ("opsi_a_studio", "Studio 16-bit (128 samples, AgX)", ""),
+            ("draft_fast", "Fast Draft (48 samples, 8-bit)", ""),
             ("ultra_final", "Ultra Final (256 samples, 16-bit)", ""),
-            ("preserve_blend", "Ikuti Setting Asli .blend", ""),
+            ("preserve_blend", "Use .blend File Settings", ""),
         ],
         default="opsi_a_studio",
     )
     ui_url: bpy.props.StringProperty(
-        name="URL Studio Lokal",
+        name="Local Studio URL",
         default="http://127.0.0.1:8765",
     )
     lan_pin: bpy.props.StringProperty(
-        name="PIN LAN (Opsional)",
+        name="LAN PIN (Optional)",
         default="",
         subtype="PASSWORD",
     )
@@ -58,21 +58,21 @@ class BRSSettings(bpy.types.PropertyGroup):
 def _prepare_blend_file(context, report_fn):
     props = context.scene.brs_bridge
     if not bpy.data.filepath:
-        report_fn({"ERROR"}, "Simpan file .blend ini dulu (Ctrl+S) sebelum dikirim.")
+        report_fn({"ERROR"}, "Please save this .blend file first (Ctrl+S) before sending.")
         return ""
     if props.auto_pack_and_save:
         try:
             bpy.ops.file.pack_all()
         except Exception as e:
-            report_fn({"WARNING"}, f"Sebagian resource gagal di-pack: {e}")
+            report_fn({"WARNING"}, f"Some external resources could not be packed: {e}")
         bpy.ops.wm.save_mainfile()
     return bpy.data.filepath
 
 
 class BRS_OT_send_local_ui(bpy.types.Operator):
     bl_idname = "render_studio.send_local_ui"
-    bl_label = "Kirim ke Render Studio UI Lokal"
-    bl_description = "Pack tekstur, save, lalu tambahkan file ini ke antrean Web UI Render Studio lokal"
+    bl_label = "Send to Blender Render Studio"
+    bl_description = "Pack textures, save, and append this file to the Blender Render Studio queue"
 
     def execute(self, context):
         blend_path = _prepare_blend_file(context, self.report)
@@ -80,7 +80,7 @@ class BRS_OT_send_local_ui(bpy.types.Operator):
             return {"CANCELLED"}
         props = context.scene.brs_bridge
         base_url = props.ui_url.strip().rstrip("/")
-        out_path = props.output_folder.strip() or os.path.join(os.path.dirname(blend_path), "RENDERED")
+        out_path = props.output_folder.strip() or os.path.join(os.path.dirname(blend_path), "RENDER_" + os.path.splitext(os.path.basename(blend_path))[0])
         payload = {
             "label": os.path.splitext(os.path.basename(blend_path))[0],
             "input": blend_path,
@@ -102,25 +102,25 @@ class BRS_OT_send_local_ui(bpy.types.Operator):
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-            self.report({"INFO"}, f"Berhasil masuk antrean Web UI (total pending: {data.get('queued', 1)})!")
+            self.report({"INFO"}, f"Added to Render Studio queue (queued: {data.get('queued', 1)})!")
             webbrowser.open(base_url)
             return {"FINISHED"}
         except urllib.error.HTTPError as e:
-            self.report({"ERROR"}, f"Ditolak Web UI ({e.code}). Cek PIN LAN jika memakai mode LAN.")
+            self.report({"ERROR"}, f"Rejected by Render Studio ({e.code}). Check LAN PIN if LAN mode is active.")
             return {"CANCELLED"}
         except Exception:
             context.window_manager.clipboard = blend_path
             self.report(
                 {"WARNING"},
-                "Web UI belum terbuka. Jalankan Buka_Render_Studio.bat terlebih dulu (path .blend sudah dicopy).",
+                "Blender Render Studio app is not running. Launch it first (the .blend path has been copied to clipboard).",
             )
             return {"CANCELLED"}
 
 
 class BRS_OT_open_colab(bpy.types.Operator):
     bl_idname = "render_studio.open_colab"
-    bl_label = "Buka Google Colab GPU (1-Klik)"
-    bl_description = "Pack tekstur, save, salin path file, lalu buka notebook Google Colab 1-klik"
+    bl_label = "Open Google Colab GPU"
+    bl_description = "Pack textures, save, copy file path, and open the Google Colab render notebook"
 
     def execute(self, context):
         blend_path = _prepare_blend_file(context, self.report)
@@ -128,12 +128,12 @@ class BRS_OT_open_colab(bpy.types.Operator):
             return {"CANCELLED"}
         context.window_manager.clipboard = blend_path
         webbrowser.open(COLAB_NOTEBOOK_URL)
-        self.report({"INFO"}, "Colab 1-Klik dibuka di browser! Pilih UPLOAD_LOKAL atau upload file .blend ini ke Drive.")
+        self.report({"INFO"}, "Colab opened in browser! Upload or use Auto-Bridge from the Blender Render Studio app.")
         return {"FINISHED"}
 
 
 class BRS_PT_render_panel(bpy.types.Panel):
-    bl_label = "Blender Render Studio v2.0"
+    bl_label = "Blender Render Studio"
     bl_idname = "BRS_PT_render_panel"
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"

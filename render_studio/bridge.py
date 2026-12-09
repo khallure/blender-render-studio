@@ -5,7 +5,7 @@ import os
 import platform
 import shutil
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import COLAB_NOTEBOOK_URL
 from .config import JobSpec, parse_frame_range, sanitize_label
@@ -57,11 +57,27 @@ def save_desktop_settings(data: Dict[str, Any], state_dir: Optional[str] = None)
     if "mirror_frames" in data:
         cur["mirror_frames"] = bool(data.get("mirror_frames"))
     path = _settings_path(state_dir)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(cur, fh, indent=2, ensure_ascii=False)
-    os.replace(tmp, path)
+    _write_json_atomic(path, cur)
     return cur
+
+
+def _write_json_atomic(path: str, payload: Dict[str, Any]) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = os.path.join(os.path.dirname(os.path.abspath(path)), f".tmp_{os.path.basename(path)}")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def _read_json_safe(path: str) -> Dict[str, Any]:
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
 
 
 def detect_drive_roots() -> List[Dict[str, Any]]:
@@ -123,7 +139,7 @@ def ensure_bridge_folder(root_or_bridge: str) -> str:
     """Create and return the canonical BlenderRenderStudio_Bridge directory."""
     raw = (root_or_bridge or "").strip()
     if not raw:
-        raise ValueError("Path folder Google Drive Bridge tidak boleh kosong.")
+        raise ValueError("Google Drive Bridge folder path cannot be empty.")
     norm = os.path.abspath(os.path.expanduser(raw))
     if os.path.basename(norm).lower() == BRIDGE_FOLDER_NAME.lower():
         bridge_dir = norm
@@ -141,6 +157,53 @@ def _atomic_copy_file(src: str, dst: str) -> None:
     os.replace(tmp, dst)
 
 
+def _move_file_safe(src: str, dst: str) -> bool:
+    """Move a non-empty file atomically (same-volume rename or verified cross-device move)."""
+    if not os.path.isfile(src):
+        return False
+    try:
+        src_size = os.path.getsize(src)
+        if src_size <= 0:
+            return False
+        os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+        try:
+            os.replace(src, dst)
+            return True
+        except OSError:
+            part = dst + ".part"
+            try:
+                shutil.copy2(src, part)
+                os.replace(part, dst)
+                if os.path.isfile(dst) and os.path.getsize(dst) == src_size:
+                    os.remove(src)
+                    return True
+                return False
+            finally:
+                if os.path.isfile(part):
+                    try:
+                        os.remove(part)
+                    except OSError:
+                        pass
+    except OSError:
+        return False
+
+
+def _move_dir_contents(src_dir: str, dst_dir: str) -> bool:
+    """Move all non-empty files from src_dir into dst_dir, preserving relative subdirectories."""
+    if not os.path.isdir(src_dir):
+        return True
+    os.makedirs(dst_dir, exist_ok=True)
+    all_ok = True
+    for rdir, _, fns in os.walk(src_dir):
+        rel = os.path.relpath(rdir, src_dir)
+        for fn in fns:
+            src_fp = os.path.join(rdir, fn)
+            dst_fp = os.path.join(dst_dir, fn) if rel == "." else os.path.join(dst_dir, rel, fn)
+            if not _move_file_safe(src_fp, dst_fp):
+                all_ok = False
+    return all_ok
+
+
 def _is_subpath(child_abs: str, parent_abs: str) -> bool:
     try:
         return os.path.commonpath([child_abs, parent_abs]) == parent_abs
@@ -151,10 +214,12 @@ def _is_subpath(child_abs: str, parent_abs: str) -> bool:
 def stage_jobs_for_colab_bridge(jobs: List[JobSpec], bridge_dir: str) -> Dict[str, Any]:
     """Copy local .blend files into Drive Bridge and write ACTIVE_QUEUE.json atomically."""
     bridge_abs = ensure_bridge_folder(bridge_dir)
+    bridge_drive_root = os.path.dirname(bridge_abs)
     active_jobs = [j for j in jobs if j.enabled]
     if not active_jobs:
-        raise ValueError("Tidak ada job aktif untuk dikirim ke Colab Bridge.")
+        raise ValueError("No active jobs to send to Colab Bridge.")
 
+    created_at = time.strftime("%Y-%m-%d %H:%M:%S")
     staged_jobs: List[Dict[str, Any]] = []
     used_labels: set[str] = set()
 
@@ -168,7 +233,6 @@ def stage_jobs_for_colab_bridge(jobs: List[JobSpec], bridge_dir: str) -> Dict[st
         in_dir = os.path.join(job_root, "input")
         out_dir = os.path.join(job_root, "output")
         os.makedirs(in_dir, exist_ok=True)
-        os.makedirs(out_dir, exist_ok=True)
 
         input_rel_path = ""
         input_drive_id = ""
@@ -178,7 +242,7 @@ def stage_jobs_for_colab_bridge(jobs: List[JobSpec], bridge_dir: str) -> Dict[st
         if job.input_spec.kind == "local":
             src = os.path.abspath(job.input_spec.value)
             if not os.path.isfile(src):
-                raise FileNotFoundError(f"[{job.tag}] File .blend lokal tidak ditemukan: {src}")
+                raise FileNotFoundError(f"[{job.tag}] Local .blend file not found: {src}")
             base = os.path.basename(src)
             dst = os.path.join(in_dir, base)
             src_size = os.path.getsize(src)
@@ -196,21 +260,55 @@ def stage_jobs_for_colab_bridge(jobs: List[JobSpec], bridge_dir: str) -> Dict[st
             input_drive_id = job.input_spec.value
         else:
             raise ValueError(
-                f"[{job.tag}] Input jenis '{job.input_spec.kind}' tidak didukung di Drive Bridge. "
-                "Pilih file .blend lokal atau link Google Drive."
+                f"[{job.tag}] Input kind '{job.input_spec.kind}' is not supported in Drive Bridge. "
+                "Choose a local .blend file or Google Drive link."
             )
 
-        output_rel_path = ""
         output_drive_id = ""
+        output_drive_rel_path = ""
+        output_rel_path = ""
+        output_local_path = ""
         local_mirror_dir = ""
+
         if job.output_spec.kind == "gdrive_folder":
             output_drive_id = job.output_spec.value
+        elif job.output_spec.kind == "local":
+            out_abs = os.path.abspath(job.output_spec.value)
+            if _is_subpath(out_abs, bridge_abs):
+                os.makedirs(out_abs, exist_ok=True)
+                output_rel_path = os.path.relpath(out_abs, bridge_abs).replace("\\", "/")
+                output_local_path = out_abs
+            elif (
+                bridge_drive_root
+                and _is_subpath(out_abs, bridge_drive_root)
+                and out_abs.lower() != bridge_drive_root.lower()
+            ):
+                os.makedirs(out_abs, exist_ok=True)
+                output_drive_rel_path = os.path.relpath(out_abs, bridge_drive_root).replace("\\", "/")
+                output_local_path = out_abs
+                # Fallback path used only when Colab runs on a different Google account (do not create locally)
+                output_rel_path = f"Jobs/{safe_lbl}/output"
+                local_mirror_dir = out_abs
+            else:
+                os.makedirs(out_dir, exist_ok=True)
+                output_rel_path = f"Jobs/{safe_lbl}/output"
+                local_mirror_dir = out_abs
         else:
+            os.makedirs(out_dir, exist_ok=True)
             output_rel_path = f"Jobs/{safe_lbl}/output"
-            if job.output_spec.kind == "local":
-                out_abs = os.path.abspath(job.output_spec.value)
-                if not _is_subpath(out_abs, bridge_abs):
-                    local_mirror_dir = out_abs
+
+        _write_json_atomic(
+            os.path.join(job_root, "status.json"),
+            {
+                "manifest_created_at": created_at,
+                "status": "QUEUED",
+                "frames_expected": 0,
+                "used_bridge_fallback": False,
+                "all_complete": False,
+                "moved_to_target": False,
+                "cleaned_up": False,
+            },
+        )
 
         frame_range = ""
         if job.frame_start is not None and job.frame_end is not None:
@@ -224,8 +322,10 @@ def stage_jobs_for_colab_bridge(jobs: List[JobSpec], bridge_dir: str) -> Dict[st
                 "input_drive_id": input_drive_id,
                 "input_size_bytes": input_size_bytes,
                 "input_md5": input_md5,
-                "output_rel_path": output_rel_path,
                 "output_drive_id": output_drive_id,
+                "output_drive_rel_path": output_drive_rel_path,
+                "output_local_path": output_local_path,
+                "output_rel_path": output_rel_path,
                 "local_mirror_dir": local_mirror_dir,
                 "preset": job.preset,
                 "camera_mode": job.camera_mode,
@@ -241,15 +341,12 @@ def stage_jobs_for_colab_bridge(jobs: List[JobSpec], bridge_dir: str) -> Dict[st
 
     manifest = {
         "version": 1,
-        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "created_at": created_at,
         "bridge_dir": bridge_abs,
         "jobs": staged_jobs,
     }
     manifest_path = os.path.join(bridge_abs, ACTIVE_QUEUE_FILENAME)
-    tmp_manifest = os.path.join(bridge_abs, f".tmp_{ACTIVE_QUEUE_FILENAME}")
-    with open(tmp_manifest, "w", encoding="utf-8") as fh:
-        json.dump(manifest, fh, indent=2, ensure_ascii=False)
-    os.replace(tmp_manifest, manifest_path)
+    _write_json_atomic(manifest_path, manifest)
 
     return {
         "ok": True,
@@ -261,12 +358,62 @@ def stage_jobs_for_colab_bridge(jobs: List[JobSpec], bridge_dir: str) -> Dict[st
     }
 
 
-def _copy_if_newer_or_diff(src: str, dst: str) -> bool:
-    src_size = os.path.getsize(src)
-    if os.path.isfile(dst) and os.path.getsize(dst) == src_size:
+def _find_subdir(base_dir: str, *names: str) -> str:
+    if not base_dir or not os.path.isdir(base_dir):
+        return ""
+    for name in names:
+        cand = os.path.join(base_dir, name)
+        if os.path.isdir(cand):
+            return cand
+    return ""
+
+
+def _dir_has_outputs(path: str) -> bool:
+    if not path or not os.path.isdir(path):
         return False
-    _atomic_copy_file(src, dst)
-    return True
+    if _find_subdir(path, "frames", "01_FRAMES", "videos", "02_VIDEOS"):
+        return True
+    return os.path.isfile(os.path.join(path, "00_SCENE_AUDIT.json"))
+
+
+def _scan_output_dir(scan_dir: str) -> Tuple[str, int, str, List[str], str, float]:
+    frames_dir = _find_subdir(scan_dir, "frames", "01_FRAMES")
+    videos_dir = _find_subdir(scan_dir, "videos", "02_VIDEOS")
+    frames_synced = 0
+    job_preview = ""
+    job_prev_mtime = -1.0
+
+    if frames_dir:
+        for rdir, _, fns in os.walk(frames_dir):
+            for fn in fns:
+                low = fn.lower()
+                if low.endswith((".png", ".exr")):
+                    full = os.path.join(rdir, fn)
+                    try:
+                        if os.path.getsize(full) <= 0:
+                            continue
+                    except OSError:
+                        continue
+                    frames_synced += 1
+                    if low.endswith(".png"):
+                        try:
+                            mt = os.path.getmtime(full)
+                            if mt > job_prev_mtime:
+                                job_prev_mtime = mt
+                                job_preview = full
+                        except OSError:
+                            pass
+
+    videos_synced: List[str] = []
+    if videos_dir:
+        for entry in sorted(os.scandir(videos_dir), key=lambda e: e.name.lower()):
+            try:
+                if entry.is_file() and entry.name.lower().endswith(".mp4") and os.path.getsize(entry.path) > 0:
+                    videos_synced.append(entry.path)
+            except OSError:
+                pass
+
+    return frames_dir, frames_synced, videos_dir, videos_synced, job_preview, job_prev_mtime
 
 
 def scan_bridge_output_progress(
@@ -274,10 +421,11 @@ def scan_bridge_output_progress(
     auto_mirror: bool = True,
     mirror_frames: bool = False,
 ) -> Dict[str, Any]:
-    """Inspect synced Colab outputs in Drive Bridge and auto-mirror completed videos to PC folders."""
+    """Inspect synced Colab outputs and auto-move completed Bridge outputs cleanly without duplication."""
     bridge_abs = os.path.abspath(os.path.expanduser(bridge_dir))
     manifest_path = os.path.join(bridge_abs, ACTIVE_QUEUE_FILENAME)
-    if not os.path.isfile(manifest_path):
+    manifest = _read_json_safe(manifest_path)
+    if not manifest:
         return {
             "has_active_queue": False,
             "created_at": "",
@@ -288,103 +436,143 @@ def scan_bridge_output_progress(
             "all_videos_ready": False,
         }
 
-    with open(manifest_path, "r", encoding="utf-8") as fh:
-        manifest = json.load(fh)
-
+    manifest_created = str(manifest.get("created_at") or "")
     job_reports: List[Dict[str, Any]] = []
     total_synced = 0
     total_expected = 0
     best_preview = ""
     best_preview_mtime = -1.0
 
-    for j in manifest.get("jobs", []):
+    for idx, j in enumerate(manifest.get("jobs", []), start=1):
+        label = sanitize_label(str(j.get("label") or f"Job_{idx}"), f"Job_{idx}")
+        job_root = os.path.join(bridge_abs, "Jobs", label)
+        status_path = os.path.join(job_root, "status.json")
+        status_doc = _read_json_safe(status_path)
+        status_matches_manifest = bool(
+            status_doc
+            and (
+                not manifest_created
+                or not status_doc.get("manifest_created_at")
+                or status_doc.get("manifest_created_at") == manifest_created
+            )
+        )
+
         out_rel = str(j.get("output_rel_path") or "").strip()
+        direct_out = str(j.get("output_local_path") or "").strip()
+        mirror_dir = str(j.get("local_mirror_dir") or "").strip()
+        fallback_out = os.path.join(bridge_abs, *out_rel.replace("\\", "/").split("/")) if out_rel else ""
+
+        fallback_differs_from_direct = bool(
+            fallback_out and (not direct_out or os.path.abspath(fallback_out).lower() != os.path.abspath(direct_out).lower())
+        )
+        if fallback_differs_from_direct and _dir_has_outputs(fallback_out):
+            scan_dir = fallback_out
+            in_fallback = True
+        elif direct_out and os.path.isdir(direct_out):
+            scan_dir = direct_out
+            in_fallback = False
+        elif mirror_dir and os.path.isdir(mirror_dir) and _dir_has_outputs(mirror_dir):
+            scan_dir = mirror_dir
+            in_fallback = False
+        elif fallback_out and os.path.isdir(fallback_out):
+            scan_dir = fallback_out
+            in_fallback = fallback_differs_from_direct
+        else:
+            scan_dir = ""
+            in_fallback = False
+
         expected_frames = 0
-        frames_synced = 0
-        videos_synced: List[str] = []
-        mirrored_videos: List[str] = []
-        job_preview = ""
-
-        if out_rel:
-            out_dir = os.path.join(bridge_abs, *out_rel.replace("\\", "/").split("/"))
-            audit_path = os.path.join(out_dir, "00_SCENE_AUDIT.json")
-            fr_str = str(j.get("frame_range") or "").strip()
-            if fr_str:
+        fr_str = str(j.get("frame_range") or "").strip()
+        if fr_str:
+            try:
+                fs, fe = parse_frame_range(fr_str)
+                if fs is not None and fe is not None:
+                    expected_frames = max(0, int(fe) - int(fs) + 1)
+            except Exception:
+                pass
+        if expected_frames == 0 and status_matches_manifest:
+            expected_frames = max(0, int(status_doc.get("frames_expected") or 0))
+        if expected_frames == 0 and scan_dir:
+            audit_path = os.path.join(scan_dir, "00_SCENE_AUDIT.json")
+            audit = _read_json_safe(audit_path)
+            if audit:
                 try:
-                    fs, fe = parse_frame_range(fr_str)
-                    if fs is not None and fe is not None:
-                        expected_frames = max(0, int(fe) - int(fs) + 1)
-                except Exception:
-                    pass
-            if expected_frames == 0 and os.path.isfile(audit_path):
-                try:
-                    with open(audit_path, "r", encoding="utf-8") as afh:
-                        audit = json.load(afh)
-                    fs = int(audit.get("frame_start", 1))
-                    fe = int(audit.get("frame_end", 0))
-                    expected_frames = max(0, fe - fs + 1)
+                    expected_frames = max(0, int(audit.get("frame_end", 0)) - int(audit.get("frame_start", 1)) + 1)
                 except Exception:
                     pass
 
-            frames_dir = os.path.join(out_dir, "01_FRAMES")
-            if os.path.isdir(frames_dir):
-                job_prev_mtime = -1.0
-                for rdir, _, fns in os.walk(frames_dir):
-                    for fn in fns:
-                        low = fn.lower()
-                        if low.endswith((".png", ".exr")):
-                            frames_synced += 1
-                            full = os.path.join(rdir, fn)
-                            if low.endswith(".png"):
-                                try:
-                                    mt = os.path.getmtime(full)
-                                    if mt > job_prev_mtime:
-                                        job_prev_mtime = mt
-                                        job_preview = full
-                                    if mt > best_preview_mtime:
-                                        best_preview_mtime = mt
-                                        best_preview = full
-                                except OSError:
-                                    pass
+        frames_dir, frames_synced, videos_dir, videos_synced, job_preview, job_prev_mtime = _scan_output_dir(scan_dir)
 
-            videos_dir = os.path.join(out_dir, "02_VIDEOS")
-            if os.path.isdir(videos_dir):
-                for entry in sorted(os.scandir(videos_dir), key=lambda e: e.name.lower()):
-                    if entry.is_file() and entry.name.lower().endswith(".mp4"):
-                        videos_synced.append(entry.path)
+        moved_to_target = bool(status_matches_manifest and status_doc.get("moved_to_target"))
+        all_complete = bool(status_matches_manifest and status_doc.get("all_complete"))
+        cleaned_up = bool(status_matches_manifest and status_doc.get("cleaned_up"))
 
-            mirror_dir = str(j.get("local_mirror_dir") or "").strip()
-            if auto_mirror and mirror_dir and (videos_synced or (mirror_frames and frames_synced > 0)):
-                os.makedirs(mirror_dir, exist_ok=True)
-                for vp in videos_synced:
-                    dst = os.path.join(mirror_dir, os.path.basename(vp))
-                    _copy_if_newer_or_diff(vp, dst)
-                    mirrored_videos.append(dst)
-                if mirror_frames and os.path.isdir(frames_dir):
-                    for rdir, _, fns in os.walk(frames_dir):
-                        rel_f = os.path.relpath(rdir, out_dir)
-                        for fn in fns:
-                            if fn.lower().endswith((".png", ".exr")):
-                                _copy_if_newer_or_diff(os.path.join(rdir, fn), os.path.join(mirror_dir, rel_f, fn))
+        if auto_mirror and all_complete and status_matches_manifest:
+            if (
+                in_fallback
+                and mirror_dir
+                and os.path.abspath(mirror_dir).lower() != os.path.abspath(fallback_out).lower()
+                and not moved_to_target
+            ):
+                frames_ready = expected_frames <= 0 or frames_synced >= expected_frames
+                videos_ready = len(videos_synced) > 0 and all(
+                    os.path.isfile(vp) and os.path.getsize(vp) > 0 for vp in videos_synced
+                )
+                if frames_ready and videos_ready:
+                    os.makedirs(mirror_dir, exist_ok=True)
+                    frames_ok = _move_dir_contents(frames_dir, os.path.join(mirror_dir, "frames")) if frames_dir else True
+                    videos_ok = _move_dir_contents(videos_dir, os.path.join(mirror_dir, "videos")) if videos_dir else True
+                    if frames_ok and videos_ok:
+                        shutil.rmtree(fallback_out, ignore_errors=True)
+                        shutil.rmtree(os.path.join(job_root, "input"), ignore_errors=True)
+                        status_doc["moved_to_target"] = True
+                        status_doc["cleaned_up"] = True
+                        _write_json_atomic(status_path, status_doc)
+                        moved_to_target = True
+                        cleaned_up = True
+                        scan_dir = mirror_dir
+                        in_fallback = False
+                        frames_dir, frames_synced, videos_dir, videos_synced, job_preview, job_prev_mtime = _scan_output_dir(
+                            scan_dir
+                        )
+            elif (not in_fallback) and not cleaned_up:
+                shutil.rmtree(os.path.join(job_root, "input"), ignore_errors=True)
+                status_doc["cleaned_up"] = True
+                _write_json_atomic(status_path, status_doc)
+                cleaned_up = True
+
+        if job_preview and job_prev_mtime > best_preview_mtime:
+            best_preview_mtime = job_prev_mtime
+            best_preview = job_preview
+
+        mirrored_videos = (
+            list(videos_synced) if ((moved_to_target or (not in_fallback and all_complete)) and videos_synced) else []
+        )
 
         total_synced += frames_synced
         total_expected += expected_frames
         job_reports.append(
             {
-                "tag": j.get("tag", "P1"),
-                "label": j.get("label", "RenderJob"),
+                "tag": j.get("tag", f"P{idx}"),
+                "label": label,
                 "frames_synced": frames_synced,
                 "frames_expected": expected_frames,
                 "videos_synced": [os.path.basename(v) for v in videos_synced],
                 "mirrored_videos": mirrored_videos,
-                "local_mirror_dir": j.get("local_mirror_dir", ""),
+                "local_mirror_dir": mirror_dir or direct_out,
                 "latest_preview_path": job_preview,
+                "output_dir": scan_dir,
+                "live_frames_dir": frames_dir or scan_dir,
+                "in_bridge_temp": bool(in_fallback),
+                "moved_to_target": moved_to_target,
+                "all_complete": all_complete,
+                "cleaned_up": cleaned_up,
             }
         )
 
     return {
         "has_active_queue": True,
-        "created_at": str(manifest.get("created_at") or ""),
+        "created_at": manifest_created,
         "jobs": job_reports,
         "total_frames_synced": total_synced,
         "total_frames_expected": total_expected,

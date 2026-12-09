@@ -72,11 +72,8 @@ class TestStorageAndEngine(unittest.TestCase):
             with self.assertRaises(GuardAbort) as ctx:
                 run_job(job, backend="local", blender_bin=bbin)
             self.assertEqual(ctx.exception.reason, "MISSING_PACKED_IMAGES")
-            report_p = os.path.join(out_p, "00_STOP_REPORT.json")
-            self.assertTrue(os.path.isfile(report_p))
-            with open(report_p, "r", encoding="utf-8") as fh:
-                rep = json.load(fh)
-            self.assertEqual(rep["stopped_at_frame"], "PRE_RENDER_AUDIT")
+            self.assertFalse(os.path.exists(os.path.join(out_p, "00_STOP_REPORT.json")))
+            self.assertEqual(ctx.exception.report["stopped_at_frame"], "PRE_RENDER_AUDIT")
 
     def test_real_blender_e2e_and_auto_resume(self) -> None:
         blenders = find_local_blenders()
@@ -196,18 +193,19 @@ bpy.ops.wm.save_as_mainfile(filepath=r'"""
             self.assertEqual(res1.returncode, 0, msg=res1.stdout + "\n" + res1.stderr)
             self.assertIn("P1_ALL_DONE_VERIFIED=TRUE", res1.stdout)
 
-            self.assertTrue(os.path.isfile(os.path.join(out_p, "00_SCENE_AUDIT.json")))
-            self.assertTrue(os.path.isfile(os.path.join(out_p, "00_BENCHMARK_PREVIEW.png")))
-            self.assertTrue(os.path.isfile(os.path.join(out_p, "00_FINAL_SUMMARY.json")))
+            self.assertFalse(os.path.exists(os.path.join(out_p, "00_SCENE_AUDIT.json")))
+            self.assertFalse(os.path.exists(os.path.join(out_p, "00_BENCHMARK_PREVIEW.png")))
+            self.assertFalse(os.path.exists(os.path.join(out_p, "00_FINAL_SUMMARY.json")))
+            self.assertFalse(os.path.exists(os.path.join(out_p, "03_LOGS_AND_STATE")))
 
-            frames_dir = os.path.join(out_p, "01_FRAMES", "Camera")
+            frames_dir = os.path.join(out_p, "frames", "Camera")
             for f in ("0001.png", "0002.png", "0003.png"):
                 fp = os.path.join(frames_dir, f)
                 self.assertTrue(os.path.isfile(fp), msg=f"Missing {fp}")
                 self.assertGreater(os.path.getsize(fp), 10240)
 
             if ffmpeg_bin:
-                mp4_p = os.path.join(out_p, "02_VIDEOS", "Camera_master.mp4")
+                mp4_p = os.path.join(out_p, "videos", "Camera_master.mp4")
                 self.assertTrue(os.path.isfile(mp4_p))
                 self.assertGreater(os.path.getsize(mp4_p), 1024)
                 if ffprobe_bin:

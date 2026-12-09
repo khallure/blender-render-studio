@@ -330,7 +330,7 @@ bpy.ops.wm.save_as_mainfile(filepath=r'{blend_p.replace("\\", "\\\\")}')
             self.assertTrue(os.path.isfile(preview_copy))
 
             # Check actual PNG resolution from IHDR bytes: 50% of 640x360 = 320x180
-            f1 = os.path.join(out_p, "01_FRAMES", "Camera", "0001.png")
+            f1 = os.path.join(out_p, "frames", "Camera", "0001.png")
             with open(f1, "rb") as fh:
                 hdr = fh.read(24)
             w, h = struct.unpack(">II", hdr[16:24])

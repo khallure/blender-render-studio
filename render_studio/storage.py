@@ -667,3 +667,43 @@ def read_drive_json_file(svc: Any, root_folder_id: str, filename: str) -> Option
     text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
     obj = json.loads(text)
     return obj if isinstance(obj, dict) else None
+
+
+def get_owned_drive_parent_id(svc: Any, folder_id: str) -> Optional[str]:
+    """Return parent folder ID (or 'root') if folder_id is owned by the active Drive user."""
+    meta = _exec_retry(
+        lambda: svc.files()
+        .get(fileId=folder_id, fields="id,parents,ownedByMe", supportsAllDrives=True)
+        .execute(),
+        f"get_parent:{folder_id}",
+    )
+    if not bool(meta.get("ownedByMe")):
+        return None
+    parents = meta.get("parents") or []
+    return str(parents[0]) if parents else "root"
+
+
+def upsert_drive_json_file(
+    svc: Any,
+    root_folder_id: str,
+    rel_path: str,
+    payload: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Create or update a JSON file at rel_path inside root_folder_id on Google Drive."""
+    parts = [p.strip() for p in (rel_path or "").replace("\\", "/").split("/") if p.strip()]
+    if not parts:
+        return None
+    fname = parts[-1]
+    dir_rel = "/".join(parts[:-1])
+    if dir_rel:
+        dir_meta = resolve_drive_rel_path(
+            svc, root_folder_id, dir_rel, expect_folder=True, create_missing_folders=True
+        )
+        if not dir_meta or not dir_meta.get("id"):
+            return None
+        target_dir_id = str(dir_meta["id"])
+    else:
+        target_dir_id = root_folder_id
+    raw_bytes = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+    store = GoogleDriveStorage(target_dir_id, lambda: svc, svc=svc, upload_pacing_sec=0.0)
+    return store.upsert_bytes(target_dir_id, fname, raw_bytes, "application/json")

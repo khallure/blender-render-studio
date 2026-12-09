@@ -105,10 +105,10 @@ def check_for_updates(
         except Exception:
             pass
         if code == 404:
-            return {**base_res, "error": "Belum ada rilis di GitHub Releases."}
-        return {**base_res, "ok": False, "error": f"Gagal cek update (HTTP {code})."}
+            return {**base_res, "error": "No releases published on GitHub yet."}
+        return {**base_res, "ok": False, "error": f"Update check failed (HTTP {code})."}
     except Exception as exc:
-        return {**base_res, "ok": False, "error": f"Tidak bisa mengecek update: {exc}"}
+        return {**base_res, "ok": False, "error": f"Unable to check for updates: {exc}"}
 
     tag = str(rel.get("tag_name") or rel.get("name") or "").strip()
     latest = tag.lstrip("vV") or cur
@@ -141,7 +141,7 @@ def check_for_updates(
             "ok": False,
             "latest_version": latest,
             "release_url": rel_url,
-            "error": "URL asset update tidak berasal dari domain GitHub Releases resmi.",
+            "error": "Update asset URL is not from an official GitHub Releases domain.",
         }
 
     return {
@@ -166,7 +166,7 @@ def download_installer(
 ) -> str:
     """Download and verify Windows PE installer (.exe) atomically from GitHub Releases."""
     if not is_trusted_download_url(download_url):
-        raise ValueError(f"URL download tidak dipercaya: {download_url!r}")
+        raise ValueError(f"Untrusted download URL: {download_url!r}")
 
     out_dir = os.path.abspath(dest_dir or tempfile.gettempdir())
     os.makedirs(out_dir, exist_ok=True)
@@ -197,11 +197,11 @@ def download_installer(
                     progress_cb(downloaded, total)
 
         if downloaded < int(min_bytes):
-            raise RuntimeError(f"Ukuran file installer terlalu kecil ({downloaded} B < {min_bytes} B).")
+            raise RuntimeError(f"Installer file is too small ({downloaded} B < {min_bytes} B).")
         with open(part_path, "rb") as chk:
             magic = chk.read(2)
         if magic != b"MZ":
-            raise RuntimeError("File download bukan executable Windows (.exe) yang valid.")
+            raise RuntimeError("Downloaded file is not a valid Windows executable (.exe).")
 
         os.replace(part_path, final_path)
         return final_path
@@ -222,7 +222,7 @@ def launch_installer_update(
     """Launch silent Inno Setup upgrade that closes and relaunches the desktop app."""
     abs_exe = os.path.abspath(installer_path)
     if not os.path.isfile(abs_exe):
-        raise FileNotFoundError(f"File installer tidak ditemukan: {abs_exe}")
+        raise FileNotFoundError(f"Installer file not found: {abs_exe}")
 
     cmd = [
         abs_exe,

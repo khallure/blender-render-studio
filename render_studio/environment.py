@@ -334,19 +334,19 @@ def run_doctor(credentials_dir: Optional[str] = None) -> Dict[str, Any]:
 
     notes: List[str] = []
     if not blenders:
-        notes.append("Blender lokal tidak terdeteksi — pakai mode Google Colab GPU (tanpa install apa pun di PC ini).")
+        notes.append("No local Blender found — use Google Colab GPU mode (no local Blender install required).")
     elif gpu.get("has_gpu"):
         for b in blenders:
             if b["major"] >= 5 and b["minor"] >= 3 and gpu.get("driver_version", 0.0) < 580.0:
                 notes.append(
-                    f"Blender {b['version']} ada di PC, tapi driver NVIDIA ({gpu['driver_version']}) < 580: "
-                    "untuk GPU lokal pakai Blender 5.2 / update driver, atau render cepat di Google Colab GPU."
+                    f"Blender {b['version']} detected, but NVIDIA driver ({gpu['driver_version']}) < 580: "
+                    "for local GPU use Blender 5.2 / update driver, or render fast on Google Colab GPU."
                 )
     if not ffmpeg_bin:
-        notes.append("FFmpeg belum ada di PATH — penggabungan PNG -> MP4 otomatis hanya aktif jika FFmpeg tersedia.")
+        notes.append("FFmpeg not found in PATH — automatic PNG -> MP4 encoding requires FFmpeg.")
     if not has_gapi:
         notes.append(
-            "Library Google Drive API lokal belum terpasang (opsional). Untuk I/O Drive dari PC: bisa pakai folder Google Drive Desktop (G:\\My Drive\\... / H:\\My Drive\\...), atau pakai Google Colab."
+            "Optional local Google Drive API library not installed. Use Google Drive Desktop folders (G:\\My Drive\\... / H:\\My Drive\\...) or Google Colab."
         )
 
     return {
@@ -547,7 +547,7 @@ def install_blender_addon_to_local_blenders(
     """Copy send_to_render_studio.py into detected local Blender user addon directories."""
     src = addon_src_path or find_addon_source_path()
     if not src or not os.path.isfile(src):
-        raise FileNotFoundError("File add-on 'send_to_render_studio.py' tidak ditemukan.")
+        raise FileNotFoundError("Add-on file 'send_to_render_studio.py' not found.")
 
     cfg_root = os.path.abspath(os.path.expanduser(config_root or _default_blender_config_root()))
     versions: List[str] = []
@@ -567,8 +567,8 @@ def install_blender_addon_to_local_blenders(
     versions = sorted(set(versions), key=lambda v: [int(x) for x in v.split(".")], reverse=True)
     if not versions:
         raise FileNotFoundError(
-            "Blender lokal belum ditemukan di PC ini. Install Blender terlebih dahulu atau pasang file "
-            f"'{src}' secara manual via Edit -> Preferences -> Add-ons."
+            "No local Blender installation detected on this PC. Install Blender first or install "
+            f"'{src}' manually via Edit -> Preferences -> Add-ons."
         )
 
     installed: List[str] = []
@@ -585,7 +585,7 @@ def install_blender_addon_to_local_blenders(
         "installed": installed,
         "versions": versions,
         "message": (
-            f"Add-on berhasil dipasang ke Blender {ver_str}! "
-            "Buka Blender -> Edit -> Preferences -> Add-ons -> centang 'Render Studio Bridge'."
+            f"Add-on installed for Blender {ver_str}! "
+            "Open Blender -> Edit -> Preferences -> Add-ons -> enable 'Blender Render Studio Bridge'."
         ),
     }

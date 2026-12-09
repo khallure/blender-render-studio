@@ -25,9 +25,11 @@ from .notifier import NotifierConfig, RemoteNotifier
 from .storage import (
     ensure_colab_backup_folder,
     find_drive_bridge_folder,
+    get_owned_drive_parent_id,
     make_colab_drive_service,
     read_drive_json_file,
     resolve_drive_rel_path,
+    upsert_drive_json_file,
     wait_for_drive_synced_file,
 )
 
@@ -67,7 +69,7 @@ def _zip_folder_or_videos(local_dir: str, zip_path: str, include_frames: bool) -
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for root, _, files in os.walk(local_dir):
             rel_root = os.path.relpath(root, local_dir)
-            if (not include_frames) and rel_root.startswith("01_FRAMES"):
+            if (not include_frames) and (rel_root.startswith("frames") or rel_root.startswith("01_FRAMES")):
                 continue
             for fn in files:
                 full = os.path.join(root, fn)
@@ -110,10 +112,15 @@ def _resolve_bridge_manifest_jobs(
     resolve_fn: Callable[..., Optional[Dict[str, Any]]] = resolve_drive_rel_path,
     backup_to_drive_if_local_download: bool = True,
     zip_frames_for_download: bool = False,
+    owned_parent_fn: Callable[[Any, str], Optional[str]] = get_owned_drive_parent_id,
+    meta_out: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[JobSpec]:
     """Resolve ACTIVE_QUEUE.json entries into runnable Drive-backed JobSpec objects."""
     raw_jobs = manifest.get("jobs") or []
     resolved: List[JobSpec] = []
+    owned_parent_checked = False
+    owned_parent_id: Optional[str] = None
+
     for idx, item in enumerate(raw_jobs, start=1):
         tag = str(item.get("tag") or f"P{idx}")
         label = sanitize_label(str(item.get("label") or f"Job_{idx}"), f"Job_{idx}")
@@ -124,7 +131,7 @@ def _resolve_bridge_manifest_jobs(
         else:
             in_rel = str(item.get("input_rel_path") or "").strip()
             if not in_rel:
-                raise ValueError(f"[{tag}] Manifest Bridge tidak memiliki input_rel_path atau input_drive_id.")
+                raise ValueError(f"[{tag}] Bridge manifest is missing input_rel_path or input_drive_id.")
             in_meta = wait_fn(
                 svc,
                 bridge_id,
@@ -134,15 +141,52 @@ def _resolve_bridge_manifest_jobs(
             )
             in_spec = TargetSpec("gdrive_file", str(in_meta["id"]), in_rel)
 
+        used_bridge_fallback = False
         out_drive_id = str(item.get("output_drive_id") or "").strip()
+        out_drive_rel = str(item.get("output_drive_rel_path") or "").strip()
+        out_rel = str(item.get("output_rel_path") or f"Jobs/{label}/output").strip()
+
         if out_drive_id:
             out_spec = TargetSpec("gdrive_folder", out_drive_id, out_drive_id)
+        elif out_drive_rel:
+            if not owned_parent_checked:
+                owned_parent_id = owned_parent_fn(svc, bridge_id)
+                owned_parent_checked = True
+            if owned_parent_id:
+                out_meta = resolve_fn(
+                    svc,
+                    owned_parent_id,
+                    out_drive_rel,
+                    expect_folder=True,
+                    create_missing_folders=True,
+                )
+                if not out_meta or not out_meta.get("id"):
+                    raise RuntimeError(f"[{tag}] Failed to create or locate Drive output folder '{out_drive_rel}'.")
+                out_spec = TargetSpec("gdrive_folder", str(out_meta["id"]), out_drive_rel)
+                used_bridge_fallback = False
+                print(
+                    f"[AUTO_BRIDGE] [{tag}] Direct Drive output: {out_drive_rel} (single folder, no duplicates).",
+                    flush=True,
+                )
+            else:
+                out_meta = resolve_fn(svc, bridge_id, out_rel, expect_folder=True, create_missing_folders=True)
+                if not out_meta or not out_meta.get("id"):
+                    raise RuntimeError(f"[{tag}] Failed to create or locate Bridge output folder '{out_rel}'.")
+                out_spec = TargetSpec("gdrive_folder", str(out_meta["id"]), out_rel)
+                used_bridge_fallback = True
+                print(
+                    f"[AUTO_BRIDGE] [{tag}] Colab uses a different Google account than Drive Desktop — staging temporarily in Bridge, then auto-moving to '{out_drive_rel}' when done (no duplicates).",
+                    flush=True,
+                )
         else:
-            out_rel = str(item.get("output_rel_path") or f"Jobs/{label}/output").strip()
             out_meta = resolve_fn(svc, bridge_id, out_rel, expect_folder=True, create_missing_folders=True)
             if not out_meta or not out_meta.get("id"):
-                raise RuntimeError(f"[{tag}] Gagal membuat atau menemukan folder output '{out_rel}' di Drive Bridge.")
+                raise RuntimeError(f"[{tag}] Failed to create or locate Bridge output folder '{out_rel}'.")
             out_spec = TargetSpec("gdrive_folder", str(out_meta["id"]), out_rel)
+            used_bridge_fallback = bool(str(item.get("local_mirror_dir") or "").strip())
+
+        if meta_out is not None:
+            meta_out[tag] = {"label": label, "used_bridge_fallback": used_bridge_fallback}
 
         f_start, f_end = parse_frame_range(str(item.get("frame_range") or ""))
         res_raw = item.get("resolution_scale")
@@ -255,6 +299,9 @@ def run_from_colab_form(
     sc_name = (scene_name or "").strip()
 
     svc: Optional[Any] = None
+    active_bridge_id: Optional[str] = None
+    active_manifest_created_at: str = ""
+    bridge_job_meta: Dict[str, Dict[str, Any]] = {}
     if (multi_job_queue or "").strip():
         jobs = parse_queue_text(
             multi_job_queue,
@@ -301,24 +348,27 @@ def run_from_colab_form(
         bridge_id = find_drive_bridge_folder(svc, bridge_folder_name)
         if not bridge_id:
             raise RuntimeError(
-                f"Folder '{bridge_folder_name}' belum ditemukan di Google Drive akun Colab ini. "
-                "Pastikan Drive Bridge sudah diaktifkan di aplikasi Windows, lalu share folder "
-                f"'{bridge_folder_name}' (izin Editor) ke email Colab jika memakai akun Google berbeda."
+                f"Folder '{bridge_folder_name}' was not found in this Colab Google Drive account. "
+                "Enable Drive Bridge in the Windows app, then share "
+                f"'{bridge_folder_name}' (Editor permission) with your Colab Google account if using a different email."
             )
         manifest = read_drive_json_file(svc, bridge_id, "ACTIVE_QUEUE.json")
         if not manifest or not manifest.get("jobs"):
             raise RuntimeError(
-                f"File ACTIVE_QUEUE.json belum ditemukan atau kosong di '{bridge_folder_name}'. "
-                "Klik 'Kirim ke Drive & Buka Colab' di aplikasi Windows terlebih dahulu."
+                f"ACTIVE_QUEUE.json was not found or is empty inside '{bridge_folder_name}'. "
+                "Click 'Send to Drive & Open Colab' in the Windows app first."
             )
+        active_bridge_id = bridge_id
+        active_manifest_created_at = str(manifest.get("created_at") or "")
         jobs = _resolve_bridge_manifest_jobs(
             svc,
             bridge_id,
             manifest,
             backup_to_drive_if_local_download=backup_to_drive_if_local_download,
             zip_frames_for_download=zip_frames_for_download,
+            meta_out=bridge_job_meta,
         )
-        print(f"[AUTO_BRIDGE] Ditemukan {len(jobs)} job dari Aplikasi Desktop!", flush=True)
+        print(f"[AUTO_BRIDGE] Loaded {len(jobs)} queued job(s) from the Desktop App!", flush=True)
     else:
         raise ValueError(
             "Isi INPUT_BLEND dan OUTPUT_FOLDER, isi QUICK_CONFIG/MULTI_JOB_QUEUE, atau aktifkan AUTO_FROM_DESKTOP_APP."
@@ -382,19 +432,54 @@ def run_from_colab_form(
     cancel_ev = threading.Event()
     pause_ev = threading.Event()
     preview_file = "/content/latest_preview.png"
-    live_stat: Dict[str, Any] = {"job": "", "done": 0, "total": 0, "eta": 0.0, "preview": ""}
+    live_stat: Dict[str, Any] = {"tag": "", "job": "", "done": 0, "total": 0, "eta": 0.0, "preview": ""}
+
+    def _write_bridge_status(status_name: str, frames_expected: int, all_complete: bool) -> None:
+        if not active_bridge_id or svc is None:
+            return
+        meta_j = bridge_job_meta.get(str(live_stat.get("tag") or ""))
+        if not meta_j:
+            return
+        try:
+            upsert_drive_json_file(
+                svc,
+                active_bridge_id,
+                f"Jobs/{meta_j['label']}/status.json",
+                {
+                    "manifest_created_at": active_manifest_created_at,
+                    "status": status_name,
+                    "frames_expected": int(frames_expected),
+                    "used_bridge_fallback": bool(meta_j.get("used_bridge_fallback")),
+                    "all_complete": bool(all_complete),
+                    "moved_to_target": False,
+                    "cleaned_up": False,
+                },
+            )
+        except Exception:
+            pass
 
     def _on_ev(ev: Dict[str, Any]) -> None:
         k = ev.get("type", "")
         if k == "start":
-            live_stat["job"] = f"{ev.get('job_tag', '')} {ev.get('job_label', '')}".strip()
+            live_stat["tag"] = str(ev.get("job_tag") or "")
+            live_stat["job"] = f"{live_stat['tag']} {ev.get('job_label', '')}".strip()
         elif k == "unit_start":
             live_stat["done"] = ev.get("existing", 0)
             live_stat["total"] = ev.get("total", 0)
+            _write_bridge_status("RUNNING", int(ev.get("total", 0)), False)
         elif k == "progress":
             live_stat["done"] = ev.get("done", live_stat["done"])
             live_stat["total"] = ev.get("total", live_stat["total"])
             live_stat["eta"] = ev.get("eta_min", 0.0)
+        elif k == "done":
+            summary = ev.get("summary") or {}
+            units_d = summary.get("units") or {}
+            tot_exp = (
+                sum(int(u.get("frames_expected", 0)) for u in units_d.values())
+                if units_d
+                else int(live_stat.get("total", 0))
+            )
+            _write_bridge_status("DONE", tot_exp, bool(summary.get("all_complete", False)))
         if ev.get("preview_path"):
             live_stat["preview"] = str(ev["preview_path"])
 

@@ -57,11 +57,11 @@ from .updater import (
 
 
 _PIN_LOGIN_HTML = r"""<!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Blender Render Studio — PIN LAN</title>
+<title>Blender Render Studio — LAN PIN</title>
 <style>
   * { box-sizing: border-box; }
   body {
@@ -104,10 +104,10 @@ _PIN_LOGIN_HTML = r"""<!DOCTYPE html>
   <form class="box" method="GET" action="/">
     <span class="badge">BRS LAN</span>
     <h2>Blender Render Studio</h2>
-    <p>Masukkan 4 digit PIN yang tampil di layar PC untuk membuka panel render.</p>
+    <p>Enter the 4-digit PIN shown on your PC screen to open the render control panel.</p>
     __ERR__
     <input name="pin" type="password" inputmode="numeric" maxlength="12" placeholder="••••" autofocus required />
-    <button type="submit">Buka Render Queue</button>
+    <button type="submit">Open Render Queue</button>
   </form>
 </body>
 </html>
@@ -115,7 +115,7 @@ _PIN_LOGIN_HTML = r"""<!DOCTYPE html>
 
 
 _HTML_PAGE = r"""<!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -396,13 +396,17 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     background: #141414; border: 1px solid var(--border); border-radius: 4px;
     padding: 7px 10px; margin-top: 8px; font-size: 11.5px;
   }
+  .sync-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap; padding: 3px 0;
+  }
 </style>
 </head>
 <body>
 <div id="dropOverlay" class="drop-overlay hidden">
   <div class="drop-card">
-    <div style="font-size:15px;font-weight:700;margin-bottom:4px;">Lepaskan file .blend atau folder di sini</div>
-    <div class="dim">Otomatis masuk Render Queue + siapkan folder output</div>
+    <div style="font-size:15px;font-weight:700;margin-bottom:4px;">Drop .blend files or folders here</div>
+    <div class="dim">Automatically added to Render Queue with an output folder</div>
   </div>
 </div>
 <div class="wrap">
@@ -414,44 +418,44 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     </div>
 
     <div class="mode-tabs" role="tablist" aria-label="Target Compute">
-      <button id="tabLocal" class="mode-tab active" type="button" onclick="setMode('local')">Render di PC</button>
+      <button id="tabLocal" class="mode-tab active" type="button" onclick="setMode('local')">Local PC</button>
       <button id="tabColab" class="mode-tab" type="button" onclick="setMode('colab')">Google Colab GPU</button>
     </div>
 
     <div class="top-right">
-      <span id="envBadge" class="chip num">Memeriksa PC...</span>
+      <span id="envBadge" class="chip num">Checking PC...</span>
       <span id="hwBadge" class="chip num">GPU -</span>
       __LAN_PILL__
-      <button class="btn btn-sm" type="button" onclick="toggleDrawer('drawerNotifier')">Notifikasi HP</button>
-      <button class="btn btn-sm" type="button" onclick="toggleDrawer('drawerHistory')">Riwayat</button>
+      <button class="btn btn-sm" type="button" onclick="toggleDrawer('drawerNotifier')">Notifications</button>
+      <button class="btn btn-sm" type="button" onclick="toggleDrawer('drawerHistory')">History</button>
     </div>
   </div>
 
   <!-- Slim Dismissible Environment Notice -->
   <div id="envWarn" class="notice notice-warn hidden">
     <span id="envWarnText"></span>
-    <button class="notice-close" type="button" title="Tutup pesan" onclick="document.getElementById('envWarn').classList.add('hidden')">×</button>
+    <button class="notice-close" type="button" title="Dismiss message" onclick="document.getElementById('envWarn').classList.add('hidden')">×</button>
   </div>
 
   <!-- App Auto-Updater Banner -->
   <div id="updateBanner" class="notice notice-info hidden">
     <div class="row">
-      <span id="updateText">Update baru tersedia!</span>
+      <span id="updateText">New update available!</span>
       <span id="updateStatusMsg" class="dim"></span>
     </div>
     <div class="row">
-      <button id="btnApplyUpdate" class="btn btn-sm btn-primary" type="button" onclick="applyAppUpdate()">Update Sekarang</button>
-      <a id="updateReleaseLink" class="btn btn-sm" href="https://github.com/khallure/blender-render-studio/releases" target="_blank" rel="noopener">Catatan Rilis ↗</a>
-      <button class="notice-close" type="button" title="Tutup pesan" onclick="document.getElementById('updateBanner').classList.add('hidden')">×</button>
+      <button id="btnApplyUpdate" class="btn btn-sm btn-primary" type="button" onclick="applyAppUpdate()">Update Now</button>
+      <a id="updateReleaseLink" class="btn btn-sm" href="https://github.com/khallure/blender-render-studio/releases" target="_blank" rel="noopener">Release Notes ↗</a>
+      <button class="notice-close" type="button" title="Dismiss message" onclick="document.getElementById('updateBanner').classList.add('hidden')">×</button>
     </div>
   </div>
 
   <!-- Session Recovery Banner -->
   <div id="recoveryBanner" class="notice notice-info hidden">
-    <span id="recoveryText">Ada sesi render sebelumnya yang belum selesai.</span>
+    <span id="recoveryText">An unfinished render session was found.</span>
     <div class="row">
-      <button class="btn btn-sm btn-primary" type="button" onclick="restoreSession()">Muat &amp; Lanjutkan</button>
-      <button class="btn btn-sm" type="button" onclick="dismissSession()">Abaikan</button>
+      <button class="btn btn-sm btn-primary" type="button" onclick="restoreSession()">Restore &amp; Resume</button>
+      <button class="btn btn-sm" type="button" onclick="dismissSession()">Dismiss</button>
     </div>
   </div>
 
@@ -460,18 +464,18 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     <div class="panel-head">
       <div class="row">
         <span class="panel-title">Render Queue</span>
-        <span id="queueSummary" class="dim">0 job aktif</span>
+        <span id="queueSummary" class="dim">0 active jobs</span>
       </div>
       <div class="row">
-        <button class="btn btn-sm" type="button" onclick="addEmptyJob()">+ Tambah Job</button>
+        <button class="btn btn-sm" type="button" onclick="addEmptyJob()">+ Add Job</button>
         <button class="btn btn-sm" type="button" onclick="importFolderBlends()">+ Import Folder</button>
         <div class="dropdown">
-          <button class="btn btn-sm" type="button" onclick="toggleMenu('fileMenu', event)">File &amp; Ekspor ▾</button>
+          <button class="btn btn-sm" type="button" onclick="toggleMenu('fileMenu', event)">File &amp; Export ▾</button>
           <div id="fileMenu" class="dropdown-menu hidden">
-            <button class="dropdown-item" type="button" onclick="closeMenus(); loadJsonFile()">Muat Antrean (.JSON)</button>
-            <button class="dropdown-item" type="button" onclick="closeMenus(); saveJsonFile()">Simpan Antrean (.JSON)</button>
-            <button class="dropdown-item" type="button" onclick="closeMenus(); exportBatchScript('bat')">Ekspor Script (.BAT)</button>
-            <button class="dropdown-item" type="button" onclick="closeMenus(); exportBatchScript('sh')">Ekspor Script (.SH)</button>
+            <button class="dropdown-item" type="button" onclick="closeMenus(); loadJsonFile()">Load Queue (.JSON)</button>
+            <button class="dropdown-item" type="button" onclick="closeMenus(); saveJsonFile()">Save Queue (.JSON)</button>
+            <button class="dropdown-item" type="button" onclick="closeMenus(); exportBatchScript('bat')">Export Script (.BAT)</button>
+            <button class="dropdown-item" type="button" onclick="closeMenus(); exportBatchScript('sh')">Export Script (.SH)</button>
           </div>
         </div>
       </div>
@@ -482,48 +486,48 @@ _HTML_PAGE = r"""<!DOCTYPE html>
 
       <div class="queue-footer">
         <div class="row">
-          <label class="check-label" title="Cek tekstur hilang, compositor, dan frame sampel sebelum render penuh">
+          <label class="check-label" title="Check missing textures, compositor nodes, and a benchmark frame before full render">
             <input type="checkbox" id="guardEnabled" checked onchange="saveUiPrefs()" /> Safety Guard
           </label>
           <div id="postActionWrap" class="row nowrap">
-            <span class="dim">Setelah Selesai:</span>
+            <span class="dim">When Done:</span>
             <select id="postAction" style="width:auto;" onchange="saveUiPrefs()">
-              <option value="none">Biarkan PC Nyala</option>
+              <option value="none">Keep PC On</option>
               <option value="sleep">Sleep PC</option>
               <option value="hibernate">Hibernate PC</option>
-              <option value="shutdown">Shutdown PC (60 dtk)</option>
+              <option value="shutdown">Shutdown PC (60s)</option>
             </select>
           </div>
           <div class="dropdown">
-            <button class="btn btn-sm" type="button" onclick="toggleMenu('settingsPopover', event)">Pengaturan ▾</button>
+            <button class="btn btn-sm" type="button" onclick="toggleMenu('settingsPopover', event)">Settings ▾</button>
             <div id="settingsPopover" class="popover-card hidden" onclick="event.stopPropagation()">
-              <label class="check-label"><input type="checkbox" id="allowCpu" onchange="saveUiPrefs()" /> Izinkan Fallback CPU</label>
-              <label class="check-label"><input type="checkbox" id="chimeEnabled" checked onchange="saveUiPrefs()" /> Bunyi saat Selesai</label>
+              <label class="check-label"><input type="checkbox" id="allowCpu" onchange="saveUiPrefs()" /> Allow CPU Fallback</label>
+              <label class="check-label"><input type="checkbox" id="chimeEnabled" checked onchange="saveUiPrefs()" /> Play Sound When Done</label>
               <div>
-                <label class="field-label">Jika Job Error (Batch)</label>
+                <label class="field-label">On Job Error (Batch)</label>
                 <select id="onErrorPolicy" onchange="saveUiPrefs()">
-                  <option value="skip">Skip &amp; Lanjut Job Berikutnya</option>
-                  <option value="stop">Hentikan Semua Antrean</option>
+                  <option value="skip">Skip &amp; Continue Queue</option>
+                  <option value="stop">Stop Queue</option>
                 </select>
               </div>
               <div style="border-top:1px solid var(--border);padding-top:8px;">
-                <button class="btn btn-sm" style="width:100%;" type="button" onclick="closeMenus(); installBlenderAddon()">Pasang Add-on ke Blender</button>
-                <button class="btn btn-sm" style="width:100%;margin-top:6px;" type="button" onclick="closeMenus(); checkForUpdate(true)">Cek Update Aplikasi</button>
+                <button class="btn btn-sm" style="width:100%;" type="button" onclick="closeMenus(); installBlenderAddon()">Install Blender Add-on</button>
+                <button class="btn btn-sm" style="width:100%;margin-top:6px;" type="button" onclick="closeMenus(); checkForUpdate(true)">Check for Updates</button>
               </div>
             </div>
           </div>
         </div>
 
         <div id="pcActions" class="row">
-          <button id="btnLocal" class="btn btn-primary" type="button" onclick="startLocal()">Mulai Render</button>
+          <button id="btnLocal" class="btn btn-primary" type="button" onclick="startLocal()">Start Render</button>
           <button id="btnPause" class="btn btn-warn hidden" type="button" onclick="pauseLocal()">Pause</button>
           <button id="btnResume" class="btn btn-ok hidden" type="button" onclick="resumeLocal()">Resume</button>
           <button id="btnStop" class="btn btn-danger hidden" type="button" onclick="stopLocal()">Stop</button>
         </div>
 
         <div id="colabActions" class="row hidden">
-          <button id="btnBridgeSend" class="btn btn-primary" type="button" onclick="stageAndOpenColab()">Kirim ke Drive &amp; Buka Colab</button>
-          <a id="colabDirectLink" class="btn" href="__COLAB_URL__" target="_blank" rel="noopener">Buka Colab ↗</a>
+          <button id="btnBridgeSend" class="btn btn-primary" type="button" onclick="stageAndOpenColab()">Send to Drive &amp; Open Colab</button>
+          <a id="colabDirectLink" class="btn" href="__COLAB_URL__" target="_blank" rel="noopener">Open Colab ↗</a>
         </div>
       </div>
     </div>
@@ -533,51 +537,51 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   <div id="colabBox" class="panel hidden">
     <div class="panel-head">
       <div class="row">
-        <span class="panel-title">Google Colab Auto-Bridge (Tanpa Copy-Paste)</span>
-        <span id="bridgeStatusBadge" class="status-dot"><span class="dot"></span>Memeriksa Drive...</span>
+        <span class="panel-title">Google Colab Auto-Bridge (Zero Copy-Paste)</span>
+        <span id="bridgeStatusBadge" class="status-dot"><span class="dot"></span>Checking Drive...</span>
       </div>
       <div class="row">
-        <a id="colabOpenLink" class="btn btn-sm" href="__COLAB_URL__" target="_blank" rel="noopener">Buka Colab ↗</a>
+        <a id="colabOpenLink" class="btn btn-sm" href="__COLAB_URL__" target="_blank" rel="noopener">Open Colab ↗</a>
       </div>
     </div>
     <div class="panel-body">
       <div class="bridge-bar">
         <div>
-          <label class="field-label">Lokasi Folder Drive Bridge (Google Drive Desktop di PC)</label>
+          <label class="field-label">Drive Bridge Folder (Google Drive Desktop on PC)</label>
           <div class="row nowrap">
             <select id="bridgeRootSelect" onchange="onBridgeSelectChange()"></select>
             <button class="btn btn-sm" type="button" onclick="pickBridgeRoot()">Browse</button>
           </div>
         </div>
-        <button class="btn btn-sm btn-primary" type="button" onclick="activateBridge()">Aktifkan Bridge</button>
-        <button class="btn btn-sm" type="button" onclick="openBridgeFolder()">Buka Folder</button>
+        <button class="btn btn-sm btn-primary" type="button" onclick="activateBridge()">Enable Bridge</button>
+        <button class="btn btn-sm" type="button" onclick="openBridgeFolder()">Open Folder</button>
       </div>
 
       <div class="row" style="justify-content:space-between;">
         <span id="bridgeHelpText" class="dim">
-          Drag-drop file <code>.blend</code> -&gt; klik <strong>Kirim ke Drive &amp; Buka Colab</strong> -&gt; di Colab tinggal klik <strong>Play (▶)</strong>.
+          Drag &amp; drop <code>.blend</code> files -&gt; click <strong>Send to Drive &amp; Open Colab</strong> -&gt; click <strong>Play (▶)</strong> in Colab.
         </span>
-        <label class="check-label">
-          <input type="checkbox" id="bridgeAutoMirror" checked onchange="saveBridgeToggle()" /> Auto-salin hasil MP4 ke Folder Tujuan PC
+        <label class="check-label" title="Moves temp Bridge files to your target folder when done and deletes temp Bridge files so nothing is duplicated">
+          <input type="checkbox" id="bridgeAutoMirror" checked onchange="saveBridgeToggle()" /> Auto-move output to target folder &amp; clean Bridge when done (no duplicates)
         </label>
       </div>
 
       <div id="bridgeSyncBox" class="sync-box hidden"></div>
 
       <details style="margin-top:8px;">
-        <summary class="dim" style="cursor:pointer;">Mode Manual (untuk PC tanpa Google Drive Desktop)</summary>
+        <summary class="dim" style="cursor:pointer;">Manual Mode (for PCs without Google Drive Desktop)</summary>
         <div style="margin-top:8px;">
           <div class="row" style="margin-bottom:8px;">
-            <button class="btn btn-sm" type="button" onclick="prepColab(true)">Salin Kode 1-Baris</button>
-            <button class="btn btn-sm" type="button" onclick="downloadColabNotebook()">Unduh .ipynb Siap Pakai</button>
+            <button class="btn btn-sm" type="button" onclick="prepColab(true)">Copy 1-Line Code</button>
+            <button class="btn btn-sm" type="button" onclick="downloadColabNotebook()">Download .ipynb</button>
           </div>
           <div id="colabWarn" class="notice notice-warn hidden" style="margin-bottom:6px;"></div>
           <div id="colabQuickWrap" class="quick-box hidden">
             <span id="colabQuickCode" class="quick-code"></span>
-            <button id="btnCopyQuick" class="btn btn-sm btn-primary" type="button" onclick="copyQuickCode()">Salin</button>
+            <button id="btnCopyQuick" class="btn btn-sm btn-primary" type="button" onclick="copyQuickCode()">Copy</button>
           </div>
           <details style="margin-top:6px;">
-            <summary class="dim" style="cursor:pointer;">Lihat Detail Parameter Colab</summary>
+            <summary class="dim" style="cursor:pointer;">Show Colab Parameters</summary>
             <pre id="colabFields" class="console" style="margin-top:6px; min-height:60px;"></pre>
           </details>
         </div>
@@ -593,18 +597,18 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           <span class="panel-title">Status &amp; Log</span>
           <span id="statusText" class="chip num">IDLE</span>
         </div>
-        <a class="btn btn-xs" href="/api/logs.txt">Unduh Log</a>
+        <a class="btn btn-xs" href="/api/logs.txt">Download Log</a>
       </div>
       <div class="panel-body">
         <div class="hud-grid num">
           <div class="hud-cell"><div class="hud-k">Progress</div><div id="hudPct" class="hud-v">0%</div></div>
-          <div class="hud-cell"><div class="hud-k">Frame</div><div id="hudFrames" class="hud-v">0 / 0</div></div>
-          <div class="hud-cell"><div class="hud-k">Terakhir</div><div id="hudLast" class="hud-v">-</div></div>
+          <div class="hud-cell"><div class="hud-k">Frames</div><div id="hudFrames" class="hud-v">0 / 0</div></div>
+          <div class="hud-cell"><div class="hud-k">Last</div><div id="hudLast" class="hud-v">-</div></div>
           <div class="hud-cell"><div class="hud-k">ETA</div><div id="hudEta" class="hud-v">-</div></div>
         </div>
         <div class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
-        <div id="progressMeta" class="muted" style="margin-bottom:6px;">Siap.</div>
-        <pre id="logBox" class="console">(Belum ada log render)</pre>
+        <div id="progressMeta" class="muted" style="margin-bottom:6px;">Ready.</div>
+        <pre id="logBox" class="console">(No render logs yet)</pre>
       </div>
     </div>
 
@@ -615,8 +619,8 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <div class="panel-body">
         <div class="preview-box">
-          <img id="previewImg" class="hidden" alt="Preview Render" />
-          <span id="previewEmpty" class="muted">Belum ada gambar preview</span>
+          <img id="previewImg" class="hidden" alt="Render Preview" />
+          <span id="previewEmpty" class="muted">No preview image yet</span>
         </div>
       </div>
     </div>
@@ -625,12 +629,12 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   <!-- Drawer: Telegram / Discord Notifier -->
   <details id="drawerNotifier" class="drawer">
     <summary>
-      <span>Notifikasi &amp; Kontrol HP (Telegram Bot + Discord Webhook)</span>
-      <span class="muted">Opsional</span>
+      <span>Mobile Notifications &amp; Remote Control (Telegram Bot + Discord Webhook)</span>
+      <span class="muted">Optional</span>
     </summary>
     <div class="drawer-body">
       <p class="dim" style="margin:0 0 10px 0;">
-        Pantau &amp; kontrol render dari HP via Telegram (<code>/status</code>, <code>/preview</code>, <code>/pause</code>, <code>/resume</code>, <code>/stop</code>). Tersimpan aman hanya di PC lokal Anda (<code>~/.blender-render-studio/notifier.json</code>).
+        Monitor &amp; control renders from your phone via Telegram (<code>/status</code>, <code>/preview</code>, <code>/pause</code>, <code>/resume</code>, <code>/stop</code>). Saved locally on this PC only (<code>~/.blender-render-studio/notifier.json</code>).
       </p>
       <div class="grid3">
         <div><label class="field-label">Telegram Bot Token</label><input id="tgToken" placeholder="123456:ABC..." /></div>
@@ -638,8 +642,8 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         <div><label class="field-label">Discord Webhook URL</label><input id="dcHook" placeholder="https://discord.com/api/webhooks/..." /></div>
       </div>
       <div class="row" style="margin-top:10px;">
-        <button class="btn btn-sm btn-primary" type="button" onclick="saveNotifier()">Simpan Setelan</button>
-        <button class="btn btn-sm" type="button" onclick="testNotifier()">Tes Kirim ke HP</button>
+        <button class="btn btn-sm btn-primary" type="button" onclick="saveNotifier()">Save Settings</button>
+        <button class="btn btn-sm" type="button" onclick="testNotifier()">Send Test</button>
       </div>
     </div>
   </details>
@@ -647,10 +651,10 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   <!-- Drawer: History -->
   <details id="drawerHistory" class="drawer" ontoggle="if(this.open) loadHistory()">
     <summary>
-      <span>Riwayat Render</span>
-      <span class="muted">50 render terakhir</span>
+      <span>Render History</span>
+      <span class="muted">Last 50 renders</span>
     </summary>
-    <div id="historyBox" class="drawer-body dim">Klik untuk memuat riwayat...</div>
+    <div id="historyBox" class="drawer-body dim">Click to load history...</div>
   </details>
 </div>
 
@@ -664,7 +668,7 @@ let pollTimer = null;
 let bridgePollTimer = null;
 let lastPreviewTs = 0;
 let lastState = 'IDLE';
-let bridgeState = { active: false, bridgeDir: '', roots: [] };
+let bridgeState = { active: false, bridgeDir: '', roots: [], jobs: [] };
 
 function makeJob(partial = {}) {
   return {
@@ -735,6 +739,7 @@ function setMode(mode) {
   }
   saveUiPrefs();
   renderJobs();
+  updateJobLiveSlots();
 }
 
 function closeMenus() {
@@ -795,18 +800,18 @@ function toggleAdv(idx) {
 
 function advSummaryText(j) {
   const parts = [];
-  if (j.camera_mode && j.camera_mode !== 'auto') parts.push(j.camera_mode === 'active_only' ? 'Kamera Aktif' : 'Semua Kamera');
+  if (j.camera_mode && j.camera_mode !== 'auto') parts.push(j.camera_mode === 'active_only' ? 'Active Camera' : 'All Cameras');
   if (j.frames) parts.push('f ' + j.frames);
   if (j.resolution_scale && String(j.resolution_scale) !== '100') parts.push(j.resolution_scale + '%');
   if (j.custom_samples) parts.push(j.custom_samples + ' samp');
   if (j.scene_name) parts.push('Scene: ' + j.scene_name);
-  if (Number(j.max_crash_retries) !== 2) parts.push('Retry ' + j.max_crash_retries);
+  if (Number(j.max_crash_retries) !== 2) parts.push('Retries ' + j.max_crash_retries);
   return parts.join(' • ');
 }
 
 function updateSummary() {
   const active = jobs.filter(j => j.enabled).length;
-  document.getElementById('queueSummary').textContent = `${active} aktif dari ${jobs.length} job`;
+  document.getElementById('queueSummary').textContent = `${active} active of ${jobs.length} jobs`;
 }
 
 function escHtml(s) {
@@ -817,18 +822,18 @@ function renderJobs() {
   const box = document.getElementById('jobsList');
   box.innerHTML = '';
   const inPlaceholder = uiMode === 'colab'
-    ? 'https://drive.google.com/file/d/... atau UPLOAD_LOKAL'
-    : 'C:\\Project\\scene.blend atau G:\\My Drive\\scene.blend';
+    ? 'https://drive.google.com/file/d/... or UPLOAD_LOKAL'
+    : 'C:\\Project\\scene.blend or G:\\My Drive\\scene.blend';
   const outPlaceholder = uiMode === 'colab'
-    ? 'https://drive.google.com/drive/folders/... atau DOWNLOAD_LOKAL'
-    : 'C:\\Output\\Render atau G:\\My Drive\\Output';
+    ? 'https://drive.google.com/drive/folders/... or G:\\My Drive\\Output'
+    : 'C:\\Output\\Render or G:\\My Drive\\Output';
 
   jobs.forEach((j, idx) => {
     const div = document.createElement('div');
     div.className = 'job-row' + (j.enabled ? '' : ' disabled');
     const st = j.path_status;
     const dotClass = st ? (st.ok ? 'dot dot-ok' : 'dot dot-bad') : 'dot';
-    const statusTxt = st ? st.message : 'Lengkapi path';
+    const statusTxt = st ? st.message : 'Missing path';
     const advSum = advSummaryText(j);
 
     div.innerHTML = `
@@ -836,31 +841,32 @@ function renderJobs() {
         <div class="row">
           <input type="checkbox" ${j.enabled ? 'checked' : ''} onchange="jobs[${idx}].enabled=this.checked;updateSummary();saveUiPrefs();renderJobs();" />
           <span class="job-idx num">#${idx + 1}</span>
-          <input class="job-label-input" value="${escHtml(j.label)}" placeholder="Label job (opsional)" oninput="jobs[${idx}].label=this.value;saveUiPrefs();" />
+          <input class="job-label-input" value="${escHtml(j.label)}" placeholder="Job label (optional)" oninput="jobs[${idx}].label=this.value;saveUiPrefs();" />
           <span class="status-dot"><span class="${dotClass}"></span>${escHtml(statusTxt)}</span>
         </div>
         <div class="row">
-          <button class="btn btn-xs btn-ghost" type="button" title="Naikkan" onclick="moveJob(${idx}, -1)">▲</button>
-          <button class="btn btn-xs btn-ghost" type="button" title="Turunkan" onclick="moveJob(${idx}, 1)">▼</button>
-          <button class="btn btn-xs btn-ghost" type="button" title="Duplikat" onclick="duplicateJob(${idx})">Duplikat</button>
-          <button class="btn btn-xs btn-ghost" type="button" title="Hapus" style="color:#d47b7b;" onclick="removeJob(${idx})">Hapus</button>
+          <button class="btn btn-xs btn-ghost" type="button" title="Move Up" onclick="moveJob(${idx}, -1)">▲</button>
+          <button class="btn btn-xs btn-ghost" type="button" title="Move Down" onclick="moveJob(${idx}, 1)">▼</button>
+          <button class="btn btn-xs btn-ghost" type="button" title="Duplicate" onclick="duplicateJob(${idx})">Duplicate</button>
+          <button class="btn btn-xs btn-ghost" type="button" title="Remove" style="color:#d47b7b;" onclick="removeJob(${idx})">Remove</button>
         </div>
       </div>
 
       <div class="grid2">
         <div>
-          <label class="field-label">File .blend</label>
+          <label class="field-label">Blend File</label>
           <div class="row nowrap">
             <input value="${escHtml(j.input)}" placeholder="${escHtml(inPlaceholder)}" oninput="jobs[${idx}].input=this.value;saveUiPrefs();" onblur="validatePaths()" />
             <button class="btn btn-sm" type="button" onclick="pickJobFile(${idx})">Browse</button>
           </div>
         </div>
         <div>
-          <label class="field-label">Folder Tujuan Hasil Render</label>
+          <label class="field-label">Output Folder</label>
           <div class="row nowrap">
             <input value="${escHtml(j.output)}" placeholder="${escHtml(outPlaceholder)}" oninput="jobs[${idx}].output=this.value;saveUiPrefs();" onblur="validatePaths()" />
             <button class="btn btn-sm" type="button" onclick="pickJobFolder(${idx})">Browse</button>
-            <button class="btn btn-sm" type="button" title="Buka folder lokal di File Explorer" onclick="openOutputFolder(${idx})">Buka</button>
+            <button class="btn btn-sm" type="button" title="Open local folder in File Explorer" onclick="openOutputFolder(${idx})">Open</button>
+            <span class="bridge-live-slot" data-job-idx="${idx}"></span>
           </div>
         </div>
       </div>
@@ -870,31 +876,31 @@ function renderJobs() {
           <span class="dim" style="white-space:nowrap;">Preset:</span>
           <select style="width:auto;" onchange="jobs[${idx}].preset=this.value;saveUiPrefs();">
             <option value="opsi_a_studio" ${j.preset==='opsi_a_studio'?'selected':''}>Studio 16-bit (128 samp, AgX)</option>
-            <option value="draft_fast" ${j.preset==='draft_fast'?'selected':''}>Draft Cepat (48 samp, 8-bit)</option>
+            <option value="draft_fast" ${j.preset==='draft_fast'?'selected':''}>Fast Draft (48 samp, 8-bit)</option>
             <option value="ultra_final" ${j.preset==='ultra_final'?'selected':''}>Ultra Final (256 samp, 16-bit)</option>
-            <option value="preserve_blend" ${j.preset==='preserve_blend'?'selected':''}>Ikuti Setting File .blend</option>
+            <option value="preserve_blend" ${j.preset==='preserve_blend'?'selected':''}>Use .blend File Settings</option>
           </select>
         </div>
         <div class="row">
           ${advSum ? `<span class="adv-summary">${escHtml(advSum)}</span>` : ''}
           <button class="btn btn-xs btn-ghost" type="button" onclick="toggleAdv(${idx})">
-            Opsi Lanjutan ${j._advOpen ? '▾' : '▸'}
+            Advanced ${j._advOpen ? '▾' : '▸'}
           </button>
         </div>
       </div>
 
       <div class="grid-adv ${j._advOpen ? '' : 'hidden'}">
         <div>
-          <label class="field-label">Kamera</label>
+          <label class="field-label">Camera</label>
           <select onchange="jobs[${idx}].camera_mode=this.value;saveUiPrefs();renderJobs();">
-            <option value="auto" ${j.camera_mode==='auto'?'selected':''}>Auto Kamera</option>
-            <option value="active_only" ${j.camera_mode==='active_only'?'selected':''}>Kamera Aktif</option>
-            <option value="all_cameras" ${j.camera_mode==='all_cameras'?'selected':''}>Semua Kamera</option>
+            <option value="auto" ${j.camera_mode==='auto'?'selected':''}>Auto Camera</option>
+            <option value="active_only" ${j.camera_mode==='active_only'?'selected':''}>Active Camera</option>
+            <option value="all_cameras" ${j.camera_mode==='all_cameras'?'selected':''}>All Cameras</option>
           </select>
         </div>
         <div>
           <label class="field-label">Frame Range</label>
-          <input value="${escHtml(j.frames)}" placeholder="1..120 (kosong=semua)" oninput="jobs[${idx}].frames=this.value;saveUiPrefs();" />
+          <input value="${escHtml(j.frames)}" placeholder="1..120 (empty=all)" oninput="jobs[${idx}].frames=this.value;saveUiPrefs();" />
         </div>
         <div>
           <label class="field-label">Scale %</label>
@@ -905,11 +911,11 @@ function renderJobs() {
           <input value="${escHtml(String(j.custom_samples||''))}" placeholder="Auto" oninput="jobs[${idx}].custom_samples=this.value;saveUiPrefs();" />
         </div>
         <div>
-          <label class="field-label">Nama Scene</label>
+          <label class="field-label">Scene Name</label>
           <input value="${escHtml(j.scene_name||'')}" placeholder="Default" oninput="jobs[${idx}].scene_name=this.value;saveUiPrefs();" />
         </div>
         <div>
-          <label class="field-label">Max Retry</label>
+          <label class="field-label">Max Retries</label>
           <input value="${escHtml(String(j.max_crash_retries ?? 2))}" placeholder="2" oninput="jobs[${idx}].max_crash_retries=this.value;saveUiPrefs();" />
         </div>
       </div>
@@ -917,6 +923,7 @@ function renderJobs() {
     box.appendChild(div);
   });
   updateSummary();
+  updateJobLiveSlots();
 }
 
 async function pickJobFile(idx) {
@@ -952,13 +959,13 @@ async function pickJobFolder(idx) {
 
 async function openOutputFolder(idx) {
   const p = (jobs[idx] && jobs[idx].output) ? jobs[idx].output.trim() : '';
-  if (!p) { alert('Isi folder tujuan terlebih dahulu.'); return; }
+  if (!p) { alert('Enter an output folder first.'); return; }
   const res = await fetch('/api/open-folder', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p })
   });
   if (!res.ok) {
     const d = await res.json();
-    alert(d.error || 'Folder lokal belum ada.');
+    alert(d.error || 'Local folder does not exist yet.');
   }
 }
 
@@ -967,9 +974,9 @@ async function importFolderBlends() {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder: '' })
   });
   const d = await res.json();
-  if (!res.ok) { alert(d.error || 'Gagal membaca folder'); return; }
-  if (!d.files || d.files.length === 0) { alert('Tidak ada file .blend di folder tersebut.'); return; }
-  const outRoot = prompt('Masukkan folder tujuan utama untuk semua file di folder ini (lokal atau link folder Drive):', d.folder + '\\RENDERED');
+  if (!res.ok) { alert(d.error || 'Failed to read folder'); return; }
+  if (!d.files || d.files.length === 0) { alert('No .blend files found in that folder.'); return; }
+  const outRoot = prompt('Enter the main output folder for all files in this folder (local path or Drive folder link):', d.folder + '\\RENDERED');
   if (!outRoot) return;
   if (jobs.length === 1 && !jobs[0].input && !jobs[0].output) jobs = [];
   for (const fp of d.files) {
@@ -1043,14 +1050,14 @@ function buildColabRequestBody() {
 async function prepColab(autoCopy = false) {
   const active = jobs.filter(j => j.enabled);
   if (!active.length || active.some(j => !j.input.trim() || !j.output.trim())) {
-    alert('Isi File .blend dan Folder Tujuan minimal pada 1 job aktif terlebih dahulu.');
+    alert('Fill in both Blend File and Output Folder on at least 1 active job first.');
     return null;
   }
   const res = await fetch('/api/colab-config', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildColabRequestBody())
   });
   const d = await res.json();
-  if (!res.ok) { alert(d.error || 'Input belum valid'); return null; }
+  if (!res.ok) { alert(d.error || 'Invalid input'); return null; }
 
   document.getElementById('colabBox').classList.remove('hidden');
   document.getElementById('colabOpenLink').href = d.colab_url;
@@ -1096,24 +1103,24 @@ async function copyQuickCode(explicitText) {
   try {
     await navigator.clipboard.writeText(txt);
     const btn = document.getElementById('btnCopyQuick');
-    btn.textContent = 'Tersalin ✓';
-    setTimeout(() => { btn.textContent = 'Salin'; }, 1800);
+    btn.textContent = 'Copied ✓';
+    setTimeout(() => { btn.textContent = 'Copy'; }, 1800);
   } catch (e) {
-    prompt('Salin kode QUICK_CONFIG di bawah ini:', txt);
+    prompt('Copy the QUICK_CONFIG code below:', txt);
   }
 }
 
 async function downloadColabNotebook() {
   const active = jobs.filter(j => j.enabled);
   if (!active.length || active.some(j => !j.input.trim() || !j.output.trim())) {
-    alert('Isi File .blend dan Folder Tujuan minimal pada 1 job aktif terlebih dahulu.');
+    alert('Fill in both Blend File and Output Folder on at least 1 active job first.');
     return;
   }
   const res = await fetch('/api/colab-notebook', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildColabRequestBody())
   });
   const d = await res.json();
-  if (!res.ok) { alert(d.error || 'Gagal membuat .ipynb'); return; }
+  if (!res.ok) { alert(d.error || 'Failed to generate .ipynb'); return; }
   const blob = new Blob([d.content], { type: 'application/x-ipynb+json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1127,7 +1134,7 @@ async function startLocal() {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildPayload())
   });
   const d = await res.json();
-  if (!res.ok) { alert(d.error || 'Gagal memulai render'); return; }
+  if (!res.ok) { alert(d.error || 'Failed to start render'); return; }
   pollStatus();
 }
 
@@ -1159,7 +1166,7 @@ function handleJsonUpload(ev) {
         renderJobs();
         validatePaths();
       }
-    } catch (e) { alert('File JSON tidak valid: ' + e); }
+    } catch (e) { alert('Invalid JSON file: ' + e); }
   };
   rd.readAsText(f);
 }
@@ -1170,7 +1177,7 @@ async function exportBatchScript(shell) {
     body: JSON.stringify({ ...buildPayload(), shell })
   });
   const d = await res.json();
-  if (!res.ok) { alert(d.error || 'Gagal ekspor script'); return; }
+  if (!res.ok) { alert(d.error || 'Failed to export script'); return; }
   const blob = new Blob([d.content], { type: 'text/plain' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1216,11 +1223,11 @@ async function pollStatus() {
   document.getElementById('hudEta').textContent = s.eta_min > 0 ? `${s.eta_min.toFixed(1)}m` : '-';
   document.getElementById('progressFill').style.width = pct + '%';
   document.getElementById('progressMeta').textContent = s.running || s.done_frames > 0
-    ? `Job aktif: ${s.current_job || '-'}`
-    : (s.last_error || 'Siap.');
+    ? `Active job: ${s.current_job || '-'}`
+    : (s.last_error || 'Ready.');
 
   const lb = document.getElementById('logBox');
-  lb.textContent = (s.logs && s.logs.length) ? s.logs.join('\n') : '(Belum ada log render)';
+  lb.textContent = (s.logs && s.logs.length) ? s.logs.join('\n') : '(No render logs yet)';
   lb.scrollTop = lb.scrollHeight;
 
   if (s.has_preview && s.preview_ts !== lastPreviewTs) {
@@ -1229,7 +1236,7 @@ async function pollStatus() {
     img.src = '/api/preview-latest?t=' + s.preview_ts;
     img.classList.remove('hidden');
     document.getElementById('previewEmpty').classList.add('hidden');
-    document.getElementById('previewMeta').textContent = s.preview_label || 'Terbaru';
+    document.getElementById('previewMeta').textContent = s.preview_label || 'Latest';
   }
 
   if (s.pending_external_count > 0) {
@@ -1278,7 +1285,7 @@ async function checkSession() {
   if (d.session && d.session.jobs && d.session.jobs.length) {
     window._savedSession = d.session;
     document.getElementById('recoveryText').textContent =
-      `Ada sesi terputus (${d.session.status}, ${d.session.updated_at}) dengan ${d.session.jobs.length} job. Frame yang sudah jadi otomatis dilewati.`;
+      `Interrupted session found (${d.session.status}, ${d.session.updated_at}) with ${d.session.jobs.length} job(s). Completed frames will be skipped automatically.`;
     document.getElementById('recoveryBanner').classList.remove('hidden');
   }
 }
@@ -1315,14 +1322,14 @@ async function saveNotifier() {
       discord_webhook: document.getElementById('dcHook').value,
     })
   });
-  alert(res.ok ? 'Setelan notifikasi tersimpan!' : 'Gagal menyimpan.');
+  alert(res.ok ? 'Notification settings saved!' : 'Failed to save.');
 }
 
 async function testNotifier() {
   await saveNotifier();
   const res = await fetch('/api/test-notify', { method: 'POST' });
   const d = await res.json();
-  alert(res.ok ? (d.message || 'Pesan tes dikirim!') : (d.error || 'Gagal mengirim.'));
+  alert(res.ok ? (d.message || 'Test message sent!') : (d.error || 'Failed to send.'));
 }
 
 async function loadHistory() {
@@ -1331,8 +1338,8 @@ async function loadHistory() {
   const d = await res.json();
   const rows = d.history || [];
   const box = document.getElementById('historyBox');
-  if (!rows.length) { box.textContent = 'Belum ada riwayat render.'; return; }
-  box.innerHTML = '<table><tr><th>Waktu</th><th>Label</th><th>Status</th><th>Frame</th><th>Durasi</th><th>Output</th></tr>' +
+  if (!rows.length) { box.textContent = 'No render history yet.'; return; }
+  box.innerHTML = '<table><tr><th>Time</th><th>Label</th><th>Status</th><th>Frames</th><th>Duration</th><th>Output</th></tr>' +
     rows.slice(0, 20).map(r => `<tr><td>${escHtml(r.timestamp)}</td><td>${escHtml(r.label)}</td><td>${escHtml(r.status)}</td><td class="num">${r.frames_ok}/${r.frames_expected}</td><td class="num">${Math.round((r.elapsed_sec||0)/60*10)/10}m</td><td>${escHtml(r.output)}</td></tr>`).join('') +
     '</table>';
 }
@@ -1340,7 +1347,7 @@ async function loadHistory() {
 async function installBlenderAddon() {
   const res = await fetch('/api/install-addon', { method: 'POST', body: '{}' });
   const d = await res.json();
-  alert(res.ok ? (d.message || 'Add-on berhasil dipasang!') : (d.error || 'Gagal memasang add-on.'));
+  alert(res.ok ? (d.message || 'Add-on installed!') : (d.error || 'Failed to install add-on.'));
 }
 
 function addPathsToQueue(paths) {
@@ -1385,6 +1392,61 @@ window.__onNativeDrop = function(paths) {
   });
 })();
 
+function _normPathKey(p) {
+  return String(p || '').trim().replace(/[\\/]+$/, '').toLowerCase();
+}
+
+function _findBridgeJobIndex(j) {
+  const bjList = bridgeState.jobs || [];
+  if (!bjList.length) return -1;
+  const outKey = _normPathKey(j.output);
+  if (outKey) {
+    const byOut = bjList.findIndex(b => _normPathKey(b.local_mirror_dir) === outKey || _normPathKey(b.output_dir) === outKey);
+    if (byOut >= 0) return byOut;
+  }
+  const lbl = String(j.label || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '_');
+  if (lbl) {
+    const byLbl = bjList.findIndex(b => String(b.label || '').toLowerCase() === lbl);
+    if (byLbl >= 0) return byLbl;
+  }
+  if (jobs.length === 1 && bjList.length === 1) return 0;
+  return -1;
+}
+
+function updateJobLiveSlots() {
+  document.querySelectorAll('.bridge-live-slot').forEach(slot => {
+    const idx = Number(slot.getAttribute('data-job-idx'));
+    const j = jobs[idx];
+    if (uiMode !== 'colab' || !j) {
+      slot.innerHTML = '';
+      return;
+    }
+    const bjIdx = _findBridgeJobIndex(j);
+    const bj = bjIdx >= 0 ? bridgeState.jobs[bjIdx] : null;
+    if (bj && (bj.live_frames_dir || bj.output_dir)) {
+      slot.innerHTML = `<button class="btn btn-sm btn-primary" type="button" title="Open live frames folder in File Explorer" onclick="openBridgeJobFolder(${bjIdx}, 'live')">Live Output</button>`;
+    } else {
+      slot.innerHTML = '';
+    }
+  });
+}
+
+async function openBridgeJobFolder(bridgeJobIdx, kind) {
+  const j = (bridgeState.jobs || [])[bridgeJobIdx];
+  if (!j) return;
+  const p = (kind === 'target')
+    ? (j.local_mirror_dir || j.output_dir || '')
+    : (j.live_frames_dir || j.output_dir || '');
+  if (!p) { alert('Output folder is not ready yet.'); return; }
+  const res = await fetch('/api/open-folder', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p })
+  });
+  if (!res.ok) {
+    const d = await res.json();
+    alert(d.error || 'Output folder does not exist yet.');
+  }
+}
+
 async function loadBridgeStatus() {
   try {
     const res = await fetch('/api/bridge/status');
@@ -1393,19 +1455,21 @@ async function loadBridgeStatus() {
     bridgeState.active = Boolean(d.bridge_active);
     bridgeState.bridgeDir = d.bridge_dir || '';
     bridgeState.roots = d.detected_roots || [];
+    const prog = d.progress || {};
+    bridgeState.jobs = prog.jobs || [];
 
     const sel = document.getElementById('bridgeRootSelect');
     const prevVal = sel.value;
     sel.innerHTML = '';
     const opts = [];
     bridgeState.roots.forEach(r => {
-      opts.push({ value: r.bridge_path, label: `${r.drive} (${r.bridge_path})${r.bridge_exists ? ' [Siap]' : ''}` });
+      opts.push({ value: r.bridge_path, label: `${r.drive} (${r.bridge_path})${r.bridge_exists ? ' [Ready]' : ''}` });
     });
     if (bridgeState.bridgeDir && !opts.some(o => o.value.toLowerCase() === bridgeState.bridgeDir.toLowerCase())) {
       opts.unshift({ value: bridgeState.bridgeDir, label: bridgeState.bridgeDir });
     }
     if (!opts.length) {
-      opts.push({ value: '', label: '-- Google Drive Desktop tidak terdeteksi (klik Browse) --' });
+      opts.push({ value: '', label: '-- Google Drive Desktop not detected (click Browse) --' });
     }
     opts.forEach(o => {
       const opt = document.createElement('option');
@@ -1419,36 +1483,49 @@ async function loadBridgeStatus() {
     document.getElementById('bridgeAutoMirror').checked = Boolean(d.settings && d.settings.auto_mirror_to_local);
     const badge = document.getElementById('bridgeStatusBadge');
     if (bridgeState.active) {
-      badge.innerHTML = `<span class="dot dot-ok"></span>Aktif: ${escHtml(bridgeState.bridgeDir)}`;
+      badge.innerHTML = `<span class="dot dot-ok"></span>Active: ${escHtml(bridgeState.bridgeDir)}`;
     } else if (bridgeState.roots.length) {
-      badge.innerHTML = `<span class="dot dot-bad"></span>Drive ditemukan — klik Aktifkan Bridge`;
+      badge.innerHTML = `<span class="dot dot-bad"></span>Drive found — click Enable Bridge`;
     } else {
-      badge.innerHTML = `<span class="dot dot-bad"></span>Drive Desktop belum dipilih`;
+      badge.innerHTML = `<span class="dot dot-bad"></span>Drive Desktop folder not selected`;
     }
 
     const syncBox = document.getElementById('bridgeSyncBox');
-    const prog = d.progress || {};
     if (prog.has_active_queue && Array.isArray(prog.jobs) && prog.jobs.length) {
-      const lines = prog.jobs.map(j => {
+      const lines = prog.jobs.map((j, idx) => {
         const tot = j.frames_expected > 0 ? j.frames_expected : '?';
-        const vTxt = (j.videos_synced && j.videos_synced.length)
-          ? `Video siap (${escHtml(j.videos_synced.join(', '))})` + (j.mirrored_videos && j.mirrored_videos.length ? ' -> Tersalin ke PC ✓' : '')
-          : 'Menunggu video...';
-        return `<div><strong>[${escHtml(j.tag)}] ${escHtml(j.label)}</strong>: <span class="num">${j.frames_synced}/${tot}</span> frame tersinkron | ${vTxt}</div>`;
+        const vids = (j.videos_synced && j.videos_synced.length) ? escHtml(j.videos_synced.join(', ')) : '';
+        let stTxt = '';
+        if (j.moved_to_target) {
+          stTxt = 'Moved to target folder ✓ (Bridge cleaned)';
+        } else if (j.all_complete && !j.in_bridge_temp) {
+          stTxt = vids ? `Done ✓ (${vids})` : 'Done ✓';
+        } else if (vids) {
+          stTxt = `Video ready (${vids})`;
+        } else if (j.in_bridge_temp && j.local_mirror_dir) {
+          stTxt = 'Temp in Bridge — auto-moves to target folder when done';
+        } else {
+          stTxt = 'Direct in target folder (no duplicates)';
+        }
+        const liveBtn = (j.live_frames_dir || j.output_dir)
+          ? `<button class="btn btn-xs btn-primary" type="button" onclick="openBridgeJobFolder(${idx}, 'live')">Open Live Output</button>`
+          : '';
+        return `<div class="sync-row"><div><strong>[${escHtml(j.tag)}] ${escHtml(j.label)}</strong>: <span class="num">${j.frames_synced}/${tot}</span> frames synced | ${stTxt}</div><div class="row">${liveBtn}</div></div>`;
       });
-      syncBox.innerHTML = `<div class="dim" style="margin-bottom:4px;">Sinkronisasi Live Colab (${escHtml(prog.created_at || '-')}):</div>` + lines.join('');
+      syncBox.innerHTML = `<div class="dim" style="margin-bottom:4px;">Colab Live Sync (${escHtml(prog.created_at || '-')}):</div>` + lines.join('');
       syncBox.classList.remove('hidden');
       if (prog.latest_preview_path) pollStatus();
     } else {
       syncBox.classList.add('hidden');
     }
+    updateJobLiveSlots();
   } catch (e) {}
 }
 
 async function activateBridge(customRoot) {
   const chosen = (customRoot !== undefined ? customRoot : document.getElementById('bridgeRootSelect').value).trim();
   if (!chosen) {
-    alert('Pilih folder Google Drive terlebih dahulu lewat dropdown atau Browse.');
+    alert('Select a Google Drive folder first using the dropdown or Browse.');
     return false;
   }
   const res = await fetch('/api/bridge/config', {
@@ -1459,7 +1536,7 @@ async function activateBridge(customRoot) {
     })
   });
   const d = await res.json();
-  if (!res.ok) { alert(d.error || 'Gagal mengaktifkan Bridge'); return false; }
+  if (!res.ok) { alert(d.error || 'Failed to enable Bridge'); return false; }
   await loadBridgeStatus();
   return true;
 }
@@ -1483,24 +1560,25 @@ async function saveBridgeToggle() {
       auto_mirror_to_local: document.getElementById('bridgeAutoMirror').checked,
     })
   });
+  await loadBridgeStatus();
 }
 
 async function openBridgeFolder() {
   const p = bridgeState.bridgeDir || document.getElementById('bridgeRootSelect').value;
-  if (!p) { alert('Bridge belum aktif.'); return; }
+  if (!p) { alert('Bridge is not active yet.'); return; }
   const res = await fetch('/api/open-folder', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p })
   });
   if (!res.ok) {
     const d = await res.json();
-    alert(d.error || 'Folder Bridge belum ditemukan.');
+    alert(d.error || 'Bridge folder not found.');
   }
 }
 
 async function stageAndOpenColab() {
   const active = jobs.filter(j => j.enabled);
   if (!active.length || active.some(j => !j.input.trim())) {
-    alert('Isi File .blend minimal pada 1 job aktif terlebih dahulu.');
+    alert('Select a Blend File on at least 1 active job first.');
     return;
   }
   active.forEach(j => {
@@ -1511,27 +1589,27 @@ async function stageAndOpenColab() {
     }
   });
   if (active.some(j => !j.output.trim())) {
-    alert('Isi Folder Tujuan hasil render terlebih dahulu.');
+    alert('Enter an Output Folder first.');
     return;
   }
   const bridgeRoot = (bridgeState.bridgeDir || document.getElementById('bridgeRootSelect').value || '').trim();
   if (!bridgeRoot) {
-    alert('Pilih & aktifkan Folder Drive Bridge terlebih dahulu (atau gunakan Mode Manual di bawah).');
+    alert('Select & enable a Drive Bridge folder first (or use Manual Mode below).');
     return;
   }
   const btn = document.getElementById('btnBridgeSend');
   const origTxt = btn.textContent;
   btn.disabled = true;
-  btn.textContent = 'Menyiapkan ke Drive...';
+  btn.textContent = 'Preparing Drive...';
   try {
     const res = await fetch('/api/bridge/stage-and-open', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...buildPayload(), bridge_root: bridgeRoot, open_browser: true })
     });
     const d = await res.json();
-    if (!res.ok) { alert(d.error || 'Gagal mengirim ke Drive Bridge'); return; }
+    if (!res.ok) { alert(d.error || 'Failed to send to Drive Bridge'); return; }
     document.getElementById('bridgeHelpText').innerHTML =
-      `<strong>${d.staged_count} job siap di Drive!</strong> Google Drive Desktop sedang mengunggah di latar belakang — di tab Colab yang baru terbuka, langsung klik <strong>Play (▶)</strong>.`;
+      `<strong>${d.staged_count} job(s) ready in Drive!</strong> Google Drive Desktop is syncing in the background — click <strong>Play (▶)</strong> in the newly opened Colab tab.`;
     await loadBridgeStatus();
   } finally {
     btn.disabled = false;
@@ -1549,20 +1627,20 @@ async function checkForUpdate(manual = false) {
     const d = await res.json();
     latestUpdateInfo = d;
     if (d.update_available) {
-      document.getElementById('updateText').textContent = `Versi baru v${d.latest_version} tersedia (saat ini v${d.current_version})`;
+      document.getElementById('updateText').textContent = `New version v${d.latest_version} available (current: v${d.current_version})`;
       document.getElementById('updateReleaseLink').href = d.release_url || 'https://github.com/khallure/blender-render-studio/releases';
       document.getElementById('updateBanner').classList.remove('hidden');
     } else if (manual) {
       if (d.asset_pending) {
-        alert(`Rilis v${d.latest_version} baru dibuat di GitHub dan installer sedang dikompilasi. Coba lagi beberapa menit lagi.`);
+        alert(`Release v${d.latest_version} was just published and the installer is still building on GitHub. Try again in a few minutes.`);
       } else if (!d.ok && d.error) {
         alert(d.error);
       } else {
-        alert(`Aplikasi sudah menggunakan versi terbaru (v${d.current_version}).`);
+        alert(`You are already running the latest version (v${d.current_version}).`);
       }
     }
   } catch (e) {
-    if (manual) alert('Gagal mengecek update: ' + e);
+    if (manual) alert('Failed to check for updates: ' + e);
   }
 }
 
@@ -1576,28 +1654,28 @@ async function pollUpdateStatus() {
     msgEl.textContent = s.message || '';
     if (s.state === 'DOWNLOADING') {
       btn.disabled = true;
-      btn.textContent = s.pct > 0 ? `Mengunduh... ${s.pct}%` : 'Mengunduh...';
+      btn.textContent = s.pct > 0 ? `Downloading... ${s.pct}%` : 'Downloading...';
     } else if (s.state === 'INSTALLING') {
       btn.disabled = true;
-      btn.textContent = 'Memasang update...';
+      btn.textContent = 'Installing update...';
       clearInterval(updatePollTimer);
       updatePollTimer = null;
     } else if (s.state === 'ERROR') {
       btn.disabled = false;
-      btn.textContent = 'Update Sekarang';
+      btn.textContent = 'Update Now';
       clearInterval(updatePollTimer);
       updatePollTimer = null;
-      alert(s.message || 'Update gagal.');
+      alert(s.message || 'Update failed.');
     }
   } catch (e) {}
 }
 
 async function applyAppUpdate() {
   if (!latestUpdateInfo || !latestUpdateInfo.download_url) return;
-  if (!confirm(`Unduh dan pasang Blender Render Studio v${latestUpdateInfo.latest_version} sekarang? Aplikasi akan tertutup sebentar lalu terbuka lagi otomatis.`)) return;
+  if (!confirm(`Download and install Blender Render Studio v${latestUpdateInfo.latest_version} now? The app will close briefly and relaunch automatically.`)) return;
   const btn = document.getElementById('btnApplyUpdate');
   btn.disabled = true;
-  btn.textContent = 'Memulai...';
+  btn.textContent = 'Starting...';
   const res = await fetch('/api/update/apply', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ download_url: latestUpdateInfo.download_url, asset_name: latestUpdateInfo.asset_name })
@@ -1605,8 +1683,8 @@ async function applyAppUpdate() {
   const d = await res.json();
   if (!res.ok) {
     btn.disabled = false;
-    btn.textContent = 'Update Sekarang';
-    alert(d.error || 'Gagal memulai update.');
+    btn.textContent = 'Update Now';
+    alert(d.error || 'Failed to start update.');
     return;
   }
   if (!updatePollTimer) updatePollTimer = setInterval(pollUpdateStatus, 500);
@@ -1713,9 +1791,9 @@ def _pick_via_subprocess(mode: str) -> str:
         "import tkinter as tk; from tkinter import filedialog; "
         "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
         + (
-            "p = filedialog.askopenfilename(title='Pilih File Blender (.blend)', filetypes=[('Blender', '*.blend'), ('All', '*.*')]); "
+            "p = filedialog.askopenfilename(title='Select Blender File (.blend)', filetypes=[('Blender', '*.blend'), ('All', '*.*')]); "
             if mode == "file"
-            else "p = filedialog.askdirectory(title='Pilih Folder'); "
+            else "p = filedialog.askdirectory(title='Select Folder'); "
         )
         + "print(p or '')"
     )
@@ -1792,17 +1870,17 @@ def _validate_job_item(item: Dict[str, Any]) -> Dict[str, Any]:
     in_raw = str(item.get("input") or "").strip()
     out_raw = str(item.get("output") or "").strip()
     if not in_raw or not out_raw:
-        return {"ok": False, "message": "Lengkapi path"}
+        return {"ok": False, "message": "Missing path"}
     try:
         in_spec = parse_target(in_raw, role="input")
         out_spec = parse_target(out_raw, role="output")
     except Exception as e:
         return {"ok": False, "message": str(e)}
     if in_spec.kind == "local" and not os.path.isfile(in_spec.value):
-        return {"ok": False, "message": "File .blend belum ada"}
+        return {"ok": False, "message": ".blend file not found"}
     if in_spec.is_drive() or out_spec.is_drive():
         return {"ok": True, "message": "Drive OK"}
-    return {"ok": True, "message": "Siap"}
+    return {"ok": True, "message": "Ready"}
 
 
 def _get_lan_ip() -> str:
@@ -1846,11 +1924,11 @@ def _bridge_status_payload(state: StudioState) -> Dict[str, Any]:
                 pmt = os.path.getmtime(prev_p)
                 with state.lock:
                     if (not state.running) and pmt > state.preview_ts:
-                        tmp_prev = state.latest_preview_path + ".tmp"
+                        tmp_prev = f"{state.latest_preview_path}.{os.getpid()}.tmp"
                         shutil.copy2(prev_p, tmp_prev)
                         os.replace(tmp_prev, state.latest_preview_path)
                         state.preview_ts = pmt
-                        state.preview_label = "Colab Bridge (Terbaru)"
+                        state.preview_label = "Colab Bridge (Latest)"
             except OSError:
                 pass
     else:
@@ -1899,12 +1977,12 @@ def create_server(
                 if mode == "file":
                     return (
                         filedialog.askopenfilename(
-                            title="Pilih File Blender (.blend)",
+                            title="Select Blender File (.blend)",
                             filetypes=[("Blender", "*.blend"), ("All", "*.*")],
                         )
                         or ""
                     )
-                return filedialog.askdirectory(title="Pilih Folder") or ""
+                return filedialog.askdirectory(title="Select Folder") or ""
             finally:
                 root.destroy()
         return _pick_via_subprocess(mode)
@@ -1948,7 +2026,7 @@ def create_server(
             if path == "/":
                 if lan_mode and not self._check_pin(query):
                     has_bad = "pin" in query
-                    err_html = '<div class="err">PIN salah, coba lagi.</div>' if has_bad else ""
+                    err_html = '<div class="err">Invalid PIN, please try again.</div>' if has_bad else ""
                     raw = _PIN_LOGIN_HTML.replace("__ERR__", err_html).encode("utf-8")
                     self.send_response(HTTPStatus.OK)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1974,7 +2052,7 @@ def create_server(
                 return
 
             if not self._check_pin(query):
-                self._send_json({"error": "PIN LAN tidak valid atau belum diisi."}, HTTPStatus.UNAUTHORIZED)
+                self._send_json({"error": "Invalid or missing LAN PIN."}, HTTPStatus.UNAUTHORIZED)
                 return
 
             if path == "/api/doctor":
@@ -2019,7 +2097,7 @@ def create_server(
                 self.wfile.write(raw)
             elif path == "/api/preview-latest":
                 if not os.path.isfile(state.latest_preview_path):
-                    self._send_json({"error": "Belum ada preview"}, HTTPStatus.NOT_FOUND)
+                    self._send_json({"error": "No preview available yet"}, HTTPStatus.NOT_FOUND)
                     return
                 with open(state.latest_preview_path, "rb") as fh:
                     raw = fh.read()
@@ -2037,7 +2115,7 @@ def create_server(
             path = parsed.path
             query = urllib.parse.parse_qs(parsed.query)
             if not self._check_pin(query):
-                self._send_json({"error": "PIN LAN tidak valid atau belum diisi."}, HTTPStatus.UNAUTHORIZED)
+                self._send_json({"error": "Invalid or missing LAN PIN."}, HTTPStatus.UNAUTHORIZED)
                 return
 
             if path == "/api/pick-file":
@@ -2047,7 +2125,7 @@ def create_server(
             elif path == "/api/open-folder":
                 if lan_mode:
                     self._send_json(
-                        {"error": "Membuka File Explorer PC dinonaktifkan pada mode LAN demi keamanan."},
+                        {"error": "Opening PC File Explorer is disabled in LAN mode for security."},
                         HTTPStatus.FORBIDDEN,
                     )
                     return
@@ -2055,11 +2133,11 @@ def create_server(
                     data = self._read_json()
                     raw_path = str(data.get("path") or "").strip()
                     if not raw_path:
-                        self._send_json({"error": "Folder lokal belum ada atau bukan folder PC."}, HTTPStatus.BAD_REQUEST)
+                        self._send_json({"error": "Local folder does not exist yet or is not a PC folder."}, HTTPStatus.BAD_REQUEST)
                         return
                     spec = parse_target(raw_path, role="output")
                     if spec.kind != "local" or not os.path.isdir(spec.value):
-                        self._send_json({"error": "Folder lokal belum ada atau bukan folder PC."}, HTTPStatus.BAD_REQUEST)
+                        self._send_json({"error": "Local folder does not exist yet or is not a PC folder."}, HTTPStatus.BAD_REQUEST)
                         return
                     abs_path = os.path.abspath(spec.value)
                     if sys.platform.startswith("win"):
@@ -2104,7 +2182,7 @@ def create_server(
                     else:
                         _, _, bridge_dir = _resolve_bridge_state(state.store.state_dir)
                     if not bridge_dir:
-                        raise ValueError("Pilih & aktifkan folder Google Drive Bridge terlebih dahulu.")
+                        raise ValueError("Select & enable a Google Drive Bridge folder first.")
                     res = stage_jobs_for_colab_bridge(jobs, bridge_dir)
                     if data.get("open_browser", True):
                         webbrowser.open(COLAB_NOTEBOOK_URL)
@@ -2118,11 +2196,11 @@ def create_server(
                     self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
             elif path == "/api/update/apply":
                 if lan_mode:
-                    self._send_json({"error": "Update aplikasi hanya bisa dilakukan dari PC utama."}, HTTPStatus.FORBIDDEN)
+                    self._send_json({"error": "Updates can only be triggered from the main PC."}, HTTPStatus.FORBIDDEN)
                     return
                 with state.lock:
                     if state.update_state in ("DOWNLOADING", "INSTALLING"):
-                        self._send_json({"error": "Proses update sudah berjalan."}, HTTPStatus.CONFLICT)
+                        self._send_json({"error": "An update is already in progress."}, HTTPStatus.CONFLICT)
                         return
                 try:
                     data = self._read_json()
@@ -2130,7 +2208,7 @@ def create_server(
                     dl_url = str(data.get("download_url") or info.get("download_url") or "").strip()
                     asset_name = str(data.get("asset_name") or info.get("asset_name") or "").strip()
                     if not dl_url or (not data.get("download_url") and not info.get("update_available")):
-                        raise ValueError(info.get("error") or "Tidak ada update installer yang siap diunduh.")
+                        raise ValueError(info.get("error") or "No update installer is ready to download.")
                 except Exception as e:
                     self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
                     return
@@ -2138,7 +2216,7 @@ def create_server(
                 with state.lock:
                     state.update_state = "DOWNLOADING"
                     state.update_pct = 0
-                    state.update_message = "Mengunduh installer baru..."
+                    state.update_message = "Downloading new installer..."
 
                 def _run_update() -> None:
                     try:
@@ -2149,21 +2227,21 @@ def create_server(
                                 mb_d = done / 1048576
                                 mb_t = total / 1048576 if total > 0 else 0
                                 state.update_message = (
-                                    f"Mengunduh {pct}% ({mb_d:.1f}/{mb_t:.1f} MB)..."
+                                    f"Downloading {pct}% ({mb_d:.1f}/{mb_t:.1f} MB)..."
                                     if total > 0
-                                    else f"Mengunduh {mb_d:.1f} MB..."
+                                    else f"Downloading {mb_d:.1f} MB..."
                                 )
 
                         exe_path = download_installer(dl_url, filename=asset_name or None, progress_cb=_on_prog)
                         with state.lock:
                             state.update_state = "INSTALLING"
                             state.update_pct = 100
-                            state.update_message = "Memasang update & membuka ulang aplikasi..."
+                            state.update_message = "Installing update & relaunching app..."
                         launch_installer_update(exe_path, on_exit_cb=on_update_exit)
                     except Exception as err:
                         with state.lock:
                             state.update_state = "ERROR"
-                            state.update_message = f"Gagal update: {err}"
+                            state.update_message = f"Update failed: {err}"
 
                 threading.Thread(target=_run_update, daemon=True).start()
                 self._send_json({"ok": True, "state": "DOWNLOADING"})
@@ -2210,12 +2288,12 @@ def create_server(
                 cfg = NotifierConfig(**cfg_d)
                 if not cfg.is_enabled():
                     self._send_json(
-                        {"error": "Isi Telegram Bot Token + Chat ID atau Discord Webhook terlebih dahulu."},
+                        {"error": "Enter a Telegram Bot Token + Chat ID or Discord Webhook URL first."},
                         HTTPStatus.BAD_REQUEST,
                     )
                     return
-                RemoteNotifier(cfg).send_message(f"✅ Tes notifikasi dari Blender Render Studio v{__version__} berhasil!")
-                self._send_json({"ok": True, "message": "Pesan tes dikirim!"})
+                RemoteNotifier(cfg).send_message(f"✅ Test notification from Blender Render Studio v{__version__} succeeded!")
+                self._send_json({"ok": True, "message": "Test message sent!"})
             elif path == "/api/colab-config":
                 try:
                     info = _build_colab_payload_info(self._read_json())
@@ -2226,7 +2304,7 @@ def create_server(
                 try:
                     info = _build_colab_payload_info(self._read_json())
                     if not info.get("MULTI_JOB_QUEUE") and (not info.get("INPUT_BLEND") or not info.get("OUTPUT_FOLDER")):
-                        raise ValueError("Isi file .blend dan folder tujuan terlebih dahulu.")
+                        raise ValueError("Enter a .blend file and output folder first.")
                     prefill_nb = dict(info)
                     prefill_nb["QUICK_CONFIG"] = ""
                     nb = build_notebook(prefill=prefill_nb)
@@ -2255,7 +2333,7 @@ def create_server(
             elif path == "/api/start-local":
                 with state.lock:
                     if state.running:
-                        self._send_json({"error": "Sudah ada render yang berjalan."}, HTTPStatus.CONFLICT)
+                        self._send_json({"error": "A render job is already running."}, HTTPStatus.CONFLICT)
                         return
                 try:
                     data = self._read_json()
@@ -2282,8 +2360,8 @@ def create_server(
                     notifier = RemoteNotifier(
                         ncfg,
                         status_provider=lambda: (
-                            f"💻 PC Lokal | Job: {state.current_job or '-'} | State: {'PAUSED' if state.pause_event.is_set() else state.state}\n"
-                            f"🎞️ Frame: {state.done_frames}/{state.total_frames} | ETA {state.eta_min:.1f}m"
+                            f"💻 Local PC | Job: {state.current_job or '-'} | State: {'PAUSED' if state.pause_event.is_set() else state.state}\n"
+                            f"🎞️ Frames: {state.done_frames}/{state.total_frames} | ETA {state.eta_min:.1f}m"
                         ),
                         preview_provider=lambda: state.latest_preview_path,
                         on_pause=state.pause_event.set,
@@ -2329,7 +2407,7 @@ def create_server(
                         state.store.save_session(jobs, status="STOPPED", current_index=0)
                         with state.lock:
                             state.state = "STOPPED"
-                            state.logs.append("Render dihentikan oleh user.")
+                            state.logs.append("Render cancelled by user.")
                     except Exception as err:
                         was_cancelled = True
                         state.store.save_session(jobs, status="ERROR", current_index=0)
@@ -2391,20 +2469,20 @@ def serve_ui(port: int = 8765, open_browser: bool = True, lan_mode: bool = False
     lan_pin = getattr(server, "lan_pin", "")
     if lan_mode:
         lan_ip = _get_lan_ip()
-        print("Blender Render Studio UI (LAN MODE) aktif!", flush=True)
-        print(f" - PC Lokal : {local_url}/?pin={lan_pin}", flush=True)
-        print(f" - HP/Wi-Fi : http://{lan_ip}:{actual_port}/?pin={lan_pin}", flush=True)
-        print(f" - PIN LAN  : {lan_pin}", flush=True)
+        print("Blender Render Studio UI (LAN MODE) active!", flush=True)
+        print(f" - Local PC : {local_url}/?pin={lan_pin}", flush=True)
+        print(f" - Phone/Wi-Fi : http://{lan_ip}:{actual_port}/?pin={lan_pin}", flush=True)
+        print(f" - LAN PIN  : {lan_pin}", flush=True)
         open_url = f"{local_url}/?pin={lan_pin}"
     else:
-        print(f"Blender Render Studio UI v{__version__} aktif di: {local_url}", flush=True)
+        print(f"Blender Render Studio UI v{__version__} running at: {local_url}", flush=True)
         open_url = local_url
-    print("Tekan Ctrl+C untuk menutup server.", flush=True)
+    print("Press Ctrl+C to stop the server.", flush=True)
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(open_url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nMenutup Blender Render Studio UI...", flush=True)
+        print("\nShutting down Blender Render Studio UI...", flush=True)
     finally:
         server.server_close()

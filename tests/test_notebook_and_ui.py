@@ -99,8 +99,8 @@ class TestNotebookCliAndUi(unittest.TestCase):
                     self.assertIn("Blender Render Studio", html)
                     self.assertIn("#1e1e1e", html)
                     self.assertIn("display: none !important", html)
-                    self.assertIn("Opsi Lanjutan", html)
-                    self.assertIn("Unduh .ipynb", html)
+                    self.assertIn("Advanced", html)
+                    self.assertIn("Download .ipynb", html)
 
                 for ep in ("/api/doctor", "/api/hardware", "/api/status", "/api/session", "/api/history", "/api/notifier"):
                     with urllib.request.urlopen(f"http://127.0.0.1:{port}{ep}", timeout=5) as r:

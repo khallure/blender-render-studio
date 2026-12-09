@@ -48,42 +48,42 @@ def build_notebook(prefill: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     repo_branch = _py_str(p.get("REPO_BRANCH") or "main")
 
     cell0_md = [
-        "# 🎬 Blender Render Studio (1-Klik Cloud GPU)\n",
+        "# 🎬 Blender Render Studio (1-Click Cloud GPU)\n",
         "\n",
-        "Render file `.blend` Anda dengan Google Colab GPU tanpa setting ulang atau copy-paste link.\n",
+        "Render your `.blend` files on Google Colab GPU without manual configuration or copy-pasting links.\n",
         "\n",
-        "### Cara Pakai Paling Simpel (Aplikasi Windows + 1-Klik Play)\n",
-        "1. Di aplikasi **Blender Render Studio** (Windows), drag-drop `.blend` → pilih **Google Colab GPU** → klik **Kirim ke Drive & Buka Colab**.\n",
-        "2. Di Colab, pastikan runtime memakai GPU (`Runtime` -> `Change runtime type` -> **G4**, **L4**, atau **T4**).\n",
-        "3. Langsung klik tombol **Play (▶)** pada Sel 1 di bawah dan klik **Allow** saat jendela izin Drive muncul — Colab otomatis membaca antrean dari `BlenderRenderStudio_Bridge`!\n",
+        "### Quickest Workflow (Windows App + 1-Click Play)\n",
+        "1. In the **Blender Render Studio** desktop app, drag & drop your `.blend` file → switch to **Google Colab GPU** → click **Send to Drive & Open Colab**.\n",
+        "2. In Colab, make sure the runtime has a GPU attached (`Runtime` → `Change runtime type` → **G4**, **L4**, or **T4**).\n",
+        "3. Click the **Play (▶)** button on Cell 1 below and grant Google Drive access when prompted — Colab automatically reads your queue from `BlenderRenderStudio_Bridge`!\n",
         "\n",
-        "| GPU Colab | Kecepatan Blender Cycles | Estimasi Biaya CU | Rekomendasi |\n",
+        "| Colab GPU | Cycles Speed | Approx. CU Rate | Recommendation |\n",
         "| :--- | :--- | :--- | :--- |\n",
-        "| **G4 (Blackwell)** | Paling ngebut (~4-6x T4) | ~8.7-10 CU/jam | Project berat / butuh cepat |\n",
-        "| **L4** | Cepat (~2-2.5x T4) | ~1.5-4.8 CU/jam | Seimbang cepat & hemat |\n",
-        "| **T4** | Stabil | ~1.1-2.0 CU/jam | Paling hemat CU (cocok ditinggal tidur) |\n",
-        "| **A100 / V100** | Boros untuk raytracing | ~10.5+ CU/jam | **Hindari** (0 RT Cores) |\n",
+        "| **G4 (Blackwell)** | Fastest (~4-6x T4) | ~8.7-10 CU/hr | Heavy scenes / tight deadlines |\n",
+        "| **L4** | Fast (~2-2.5x T4) | ~1.5-4.8 CU/hr | Best speed & cost balance |\n",
+        "| **T4** | Steady | ~1.1-2.0 CU/hr | Most economical (great overnight) |\n",
+        "| **A100 / V100** | Poor raytracing value | ~10.5+ CU/hr | **Avoid** (no RT Cores) |\n",
     ]
 
-    cell1_code = f'''#@title 🎬 Blender Render Studio — Langsung Klik Play ▶ {{ display-mode: "form" }}
-#@markdown ### 0. Mode Otomatis dari Aplikasi Windows (1-Klik Play!)
-#@markdown Jika dicentang & kolom di bawah dibiarkan kosong, Colab otomatis membaca antrean dari folder `BlenderRenderStudio_Bridge` di Google Drive Anda.
+    cell1_code = f'''#@title 🎬 Blender Render Studio — Click Play ▶ {{ display-mode: "form" }}
+#@markdown ### 0. Auto Mode from Desktop App (1-Click Play!)
+#@markdown When enabled and the fields below are blank, Colab automatically loads your queue from `BlenderRenderStudio_Bridge` in Google Drive.
 AUTO_FROM_DESKTOP_APP = {auto_desktop} #@param {{type:"boolean"}}
 QUICK_CONFIG = {quick_cfg} #@param {{type:"string"}}
 
 #@markdown ---
-#@markdown ### 1. Target Tunggal (atau kosongkan jika memakai QUICK_CONFIG / MULTI_JOB_QUEUE)
+#@markdown ### 1. Single Target (or leave blank when using Desktop App / QUICK_CONFIG / MULTI_JOB_QUEUE)
 INPUT_BLEND = {in_blend} #@param {{type:"string"}}
 OUTPUT_FOLDER = {out_folder} #@param {{type:"string"}}
 JOB_LABEL = {job_label} #@param {{type:"string"}}
 
 #@markdown ---
-#@markdown ### 2. Mode Antrean Banyak File (Opsional — 1 baris = 1 project)
+#@markdown ### 2. Multi-Job Batch Queue (Optional — 1 line per job)
 #@markdown Format: `Label :: Link/ID_Blend => Link/ID_Folder`
 MULTI_JOB_QUEUE = {multi_queue} #@param {{type:"string"}}
 
 #@markdown ---
-#@markdown ### 3. Kualitas, Override & Perlindungan Otomatis
+#@markdown ### 3. Quality, Overrides & Safety Guard
 QUALITY_PRESET = {q_preset} #@param ["opsi_a_studio", "draft_fast", "ultra_final", "preserve_blend"]
 CAMERA_MODE = {cam_mode} #@param ["auto", "active_only", "all_cameras"]
 FRAME_RANGE = {f_range} #@param {{type:"string"}}
@@ -98,8 +98,8 @@ BACKUP_TO_DRIVE_IF_LOCAL_DOWNLOAD = {bk_drive} #@param {{type:"boolean"}}
 ZIP_FRAMES_FOR_DOWNLOAD = {zip_frames} #@param {{type:"boolean"}}
 
 #@markdown ---
-#@markdown ### 4. Notifikasi & Kontrol HP Opsional (Telegram Bot / Discord)
-#@markdown Kosongkan jika tidak dipakai, atau simpan token di Colab Secrets (`BRS_TELEGRAM_TOKEN`, `BRS_TELEGRAM_CHAT_ID`, `BRS_DISCORD_WEBHOOK`).
+#@markdown ### 4. Optional Mobile Notifications & Control (Telegram Bot / Discord)
+#@markdown Leave blank if unused, or store tokens in Colab Secrets (`BRS_TELEGRAM_TOKEN`, `BRS_TELEGRAM_CHAT_ID`, `BRS_DISCORD_WEBHOOK`).
 TELEGRAM_BOT_TOKEN = "" #@param {{type:"string"}}
 TELEGRAM_CHAT_ID = "" #@param {{type:"string"}}
 DISCORD_WEBHOOK_URL = "" #@param {{type:"string"}}
@@ -149,7 +149,7 @@ run_from_colab_form(
 )
 '''
 
-    cell2_code = f'''#@title 🔍 Cek Progress Folder Google Drive (Tanpa Render Ulang) {{ display-mode: "form" }}
+    cell2_code = f'''#@title 🔍 Inspect Google Drive Output Folder Progress {{ display-mode: "form" }}
 OUTPUT_FOLDER_TO_CHECK = {out_folder} #@param {{type:"string"}}
 REPO_BRANCH = {repo_branch} #@param {{type:"string"}}
 
@@ -170,28 +170,27 @@ from render_studio.storage import GoogleDriveStorage, make_colab_drive_service
 
 spec = parse_target(OUTPUT_FOLDER_TO_CHECK, role="output")
 if spec.kind != "gdrive_folder":
-    raise ValueError("Masukkan link atau ID folder Google Drive.")
+    raise ValueError("Enter a valid Google Drive folder link or ID.")
 
 auth.authenticate_user()
 svc = make_colab_drive_service()
 st = GoogleDriveStorage(spec.value, make_colab_drive_service, svc=svc)
-root_files = st.list_files(st.root_ref)
 print("Folder:", st.describe())
-print("File Root:", sorted(root_files.keys()))
 
-frames_root = st.find_folder(st.root_ref, "01_FRAMES")
+frames_root = st.find_folder(st.root_ref, "frames") or st.find_folder(st.root_ref, "01_FRAMES")
 if frames_root:
     q = f"'{{frames_root}}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
     units = svc.files().list(q=q, fields="files(id,name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get("files", [])
     for u in units:
         files = st.list_files(u["id"])
-        print(f" - Unit {{u['name']}}: {{len(files)}} frame tersimpan")
+        print(f" - Unit {{u['name']}}: {{len(files)}} saved frames")
 
-videos_root = st.find_folder(st.root_ref, "02_VIDEOS")
+videos_dir_name = "videos" if st.find_folder(st.root_ref, "videos") else "02_VIDEOS"
+videos_root = st.find_folder(st.root_ref, videos_dir_name)
 if videos_root:
     vfiles = st.list_files(videos_root)
     for name, info in sorted(vfiles.items()):
-        print(f" - Video 02_VIDEOS/{{name}}: {{info['size'] / 1048576:.2f}} MB")
+        print(f" - Video {{videos_dir_name}}/{{name}}: {{info['size'] / 1048576:.2f}} MB")
 '''
 
     return {

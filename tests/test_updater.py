@@ -137,8 +137,8 @@ class TestUpdater(unittest.TestCase):
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as r:
                     html = r.read().decode("utf-8")
                     self.assertIn('id="updateBanner"', html)
-                    self.assertIn("Cek Update Aplikasi", html)
-                    self.assertIn("Update Sekarang", html)
+                    self.assertIn("Check for Updates", html)
+                    self.assertIn("Update Now", html)
 
                 mock_upd = {
                     "ok": True,
