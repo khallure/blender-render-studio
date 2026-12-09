@@ -48,6 +48,12 @@ from .environment import (
 from .notebook_builder import build_notebook
 from .notifier import NotifierConfig, RemoteNotifier
 from .session import SessionStore
+from .updater import (
+    RELEASES_PAGE_URL,
+    check_for_updates,
+    download_installer,
+    launch_installer_update,
+)
 
 
 _PIN_LOGIN_HTML = r"""<!DOCTYPE html>
@@ -427,6 +433,19 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     <button class="notice-close" type="button" title="Tutup pesan" onclick="document.getElementById('envWarn').classList.add('hidden')">×</button>
   </div>
 
+  <!-- App Auto-Updater Banner -->
+  <div id="updateBanner" class="notice notice-info hidden">
+    <div class="row">
+      <span id="updateText">Update baru tersedia!</span>
+      <span id="updateStatusMsg" class="dim"></span>
+    </div>
+    <div class="row">
+      <button id="btnApplyUpdate" class="btn btn-sm btn-primary" type="button" onclick="applyAppUpdate()">Update Sekarang</button>
+      <a id="updateReleaseLink" class="btn btn-sm" href="https://github.com/khallure/blender-render-studio/releases" target="_blank" rel="noopener">Catatan Rilis ↗</a>
+      <button class="notice-close" type="button" title="Tutup pesan" onclick="document.getElementById('updateBanner').classList.add('hidden')">×</button>
+    </div>
+  </div>
+
   <!-- Session Recovery Banner -->
   <div id="recoveryBanner" class="notice notice-info hidden">
     <span id="recoveryText">Ada sesi render sebelumnya yang belum selesai.</span>
@@ -489,6 +508,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
               </div>
               <div style="border-top:1px solid var(--border);padding-top:8px;">
                 <button class="btn btn-sm" style="width:100%;" type="button" onclick="closeMenus(); installBlenderAddon()">Pasang Add-on ke Blender</button>
+                <button class="btn btn-sm" style="width:100%;margin-top:6px;" type="button" onclick="closeMenus(); checkForUpdate(true)">Cek Update Aplikasi</button>
               </div>
             </div>
           </div>
@@ -1519,6 +1539,79 @@ async function stageAndOpenColab() {
   }
 }
 
+let updatePollTimer = null;
+let latestUpdateInfo = null;
+
+async function checkForUpdate(manual = false) {
+  try {
+    const res = await fetch('/api/update/check');
+    if (!res.ok) return;
+    const d = await res.json();
+    latestUpdateInfo = d;
+    if (d.update_available) {
+      document.getElementById('updateText').textContent = `Versi baru v${d.latest_version} tersedia (saat ini v${d.current_version})`;
+      document.getElementById('updateReleaseLink').href = d.release_url || 'https://github.com/khallure/blender-render-studio/releases';
+      document.getElementById('updateBanner').classList.remove('hidden');
+    } else if (manual) {
+      if (d.asset_pending) {
+        alert(`Rilis v${d.latest_version} baru dibuat di GitHub dan installer sedang dikompilasi. Coba lagi beberapa menit lagi.`);
+      } else if (!d.ok && d.error) {
+        alert(d.error);
+      } else {
+        alert(`Aplikasi sudah menggunakan versi terbaru (v${d.current_version}).`);
+      }
+    }
+  } catch (e) {
+    if (manual) alert('Gagal mengecek update: ' + e);
+  }
+}
+
+async function pollUpdateStatus() {
+  try {
+    const res = await fetch('/api/update/status');
+    if (!res.ok) return;
+    const s = await res.json();
+    const btn = document.getElementById('btnApplyUpdate');
+    const msgEl = document.getElementById('updateStatusMsg');
+    msgEl.textContent = s.message || '';
+    if (s.state === 'DOWNLOADING') {
+      btn.disabled = true;
+      btn.textContent = s.pct > 0 ? `Mengunduh... ${s.pct}%` : 'Mengunduh...';
+    } else if (s.state === 'INSTALLING') {
+      btn.disabled = true;
+      btn.textContent = 'Memasang update...';
+      clearInterval(updatePollTimer);
+      updatePollTimer = null;
+    } else if (s.state === 'ERROR') {
+      btn.disabled = false;
+      btn.textContent = 'Update Sekarang';
+      clearInterval(updatePollTimer);
+      updatePollTimer = null;
+      alert(s.message || 'Update gagal.');
+    }
+  } catch (e) {}
+}
+
+async function applyAppUpdate() {
+  if (!latestUpdateInfo || !latestUpdateInfo.download_url) return;
+  if (!confirm(`Unduh dan pasang Blender Render Studio v${latestUpdateInfo.latest_version} sekarang? Aplikasi akan tertutup sebentar lalu terbuka lagi otomatis.`)) return;
+  const btn = document.getElementById('btnApplyUpdate');
+  btn.disabled = true;
+  btn.textContent = 'Memulai...';
+  const res = await fetch('/api/update/apply', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ download_url: latestUpdateInfo.download_url, asset_name: latestUpdateInfo.asset_name })
+  });
+  const d = await res.json();
+  if (!res.ok) {
+    btn.disabled = false;
+    btn.textContent = 'Update Sekarang';
+    alert(d.error || 'Gagal memulai update.');
+    return;
+  }
+  if (!updatePollTimer) updatePollTimer = setInterval(pollUpdateStatus, 500);
+}
+
 const savedPrefs = loadUiPrefs();
 if (savedPrefs && Array.isArray(savedPrefs.jobsDraft) && savedPrefs.jobsDraft.length) {
   jobs = savedPrefs.jobsDraft.map(x => makeJob(x));
@@ -1532,6 +1625,7 @@ setInterval(loadDoctorAndHw, 6000);
 checkSession();
 loadNotifier();
 pollStatus();
+setTimeout(() => checkForUpdate(false), 1800);
 </script>
 </body>
 </html>
@@ -1560,6 +1654,10 @@ class StudioState:
         self.cancel_event = threading.Event()
         self.pause_event = threading.Event()
         self.active_notifier: Optional[RemoteNotifier] = None
+        self.update_state = "IDLE"
+        self.update_pct = 0
+        self.update_message = ""
+        self.last_update_info: Optional[Dict[str, Any]] = None
 
     def snapshot(self) -> Dict[str, Any]:
         with self.lock:
@@ -1782,6 +1880,7 @@ def create_server(
     pin: Optional[str] = None,
     native_picker: Optional[Callable[[str], str]] = None,
     desktop_mode: bool = False,
+    on_update_exit: Optional[Callable[[], None]] = None,
 ) -> ThreadingHTTPServer:
     state = StudioState(state_dir=state_dir, desktop_mode=desktop_mode)
     lan_pin = pin or (f"{secrets.randbelow(10000):04d}" if lan_mode else "")
@@ -1892,6 +1991,22 @@ def create_server(
                 self._send_json(state.store.load_notifier_config())
             elif path == "/api/bridge/status":
                 self._send_json(_bridge_status_payload(state))
+            elif path == "/api/update/check":
+                info = check_for_updates()
+                with state.lock:
+                    state.last_update_info = info
+                self._send_json(info)
+            elif path == "/api/update/status":
+                with state.lock:
+                    self._send_json(
+                        {
+                            "state": state.update_state,
+                            "pct": state.update_pct,
+                            "message": state.update_message,
+                            "info": state.last_update_info,
+                            "releases_url": RELEASES_PAGE_URL,
+                        }
+                    )
             elif path == "/api/logs.txt":
                 with state.lock:
                     txt = "\n".join(state.logs) + "\n"
@@ -2001,6 +2116,57 @@ def create_server(
                     self._send_json(install_blender_addon_to_local_blenders())
                 except Exception as e:
                     self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+            elif path == "/api/update/apply":
+                if lan_mode:
+                    self._send_json({"error": "Update aplikasi hanya bisa dilakukan dari PC utama."}, HTTPStatus.FORBIDDEN)
+                    return
+                with state.lock:
+                    if state.update_state in ("DOWNLOADING", "INSTALLING"):
+                        self._send_json({"error": "Proses update sudah berjalan."}, HTTPStatus.CONFLICT)
+                        return
+                try:
+                    data = self._read_json()
+                    info = check_for_updates()
+                    dl_url = str(data.get("download_url") or info.get("download_url") or "").strip()
+                    asset_name = str(data.get("asset_name") or info.get("asset_name") or "").strip()
+                    if not dl_url or (not data.get("download_url") and not info.get("update_available")):
+                        raise ValueError(info.get("error") or "Tidak ada update installer yang siap diunduh.")
+                except Exception as e:
+                    self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+                    return
+
+                with state.lock:
+                    state.update_state = "DOWNLOADING"
+                    state.update_pct = 0
+                    state.update_message = "Mengunduh installer baru..."
+
+                def _run_update() -> None:
+                    try:
+                        def _on_prog(done: int, total: int) -> None:
+                            pct = int(done * 100 / total) if total > 0 else 0
+                            with state.lock:
+                                state.update_pct = min(99, pct)
+                                mb_d = done / 1048576
+                                mb_t = total / 1048576 if total > 0 else 0
+                                state.update_message = (
+                                    f"Mengunduh {pct}% ({mb_d:.1f}/{mb_t:.1f} MB)..."
+                                    if total > 0
+                                    else f"Mengunduh {mb_d:.1f} MB..."
+                                )
+
+                        exe_path = download_installer(dl_url, filename=asset_name or None, progress_cb=_on_prog)
+                        with state.lock:
+                            state.update_state = "INSTALLING"
+                            state.update_pct = 100
+                            state.update_message = "Memasang update & membuka ulang aplikasi..."
+                        launch_installer_update(exe_path, on_exit_cb=on_update_exit)
+                    except Exception as err:
+                        with state.lock:
+                            state.update_state = "ERROR"
+                            state.update_message = f"Gagal update: {err}"
+
+                threading.Thread(target=_run_update, daemon=True).start()
+                self._send_json({"ok": True, "state": "DOWNLOADING"})
             elif path == "/api/validate-jobs":
                 try:
                     data = self._read_json()

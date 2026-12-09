@@ -25,7 +25,7 @@ jobs:
         uses: astral-sh/setup-uv@v5
 
       - name: Run unit tests
-        run: python -m unittest tests/test_config_and_parser.py tests/test_notebook_and_ui.py tests/test_v3_desktop_and_bridge.py -v
+        run: python -m unittest tests/test_config_and_parser.py tests/test_notebook_and_ui.py tests/test_v3_desktop_and_bridge.py tests/test_updater.py -v
 
       - name: Ensure Inno Setup 6
         shell: pwsh
@@ -41,8 +41,7 @@ jobs:
       - name: Smoke-test frozen executable
         shell: pwsh
         run: |
-          .\dist\BlenderRenderStudio\BlenderRenderStudio.exe --check-startup
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import subprocess, sys; r = subprocess.run([r'dist\BlenderRenderStudio\BlenderRenderStudio.exe', '--check-startup', '--port', '0'], capture_output=True, text=True, check=True); print(r.stdout)"
 
       - name: Upload Setup Installer artifact
         uses: actions/upload-artifact@v4

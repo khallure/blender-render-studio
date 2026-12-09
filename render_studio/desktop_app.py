@@ -32,7 +32,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--check-startup", action="store_true", help="Smoke-test server startup lalu keluar")
     args = parser.parse_args(argv)
 
-    win_ref: Dict[str, Any] = {"win": None, "webview_mod": None}
+    win_ref: Dict[str, Any] = {"win": None, "webview_mod": None, "proc": None}
+    srv_ref: Dict[str, Any] = {"srv": None}
+
+    def _shutdown_for_update() -> None:
+        w = win_ref.get("win")
+        p = win_ref.get("proc")
+        s = srv_ref.get("srv")
+        if w is not None:
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        elif p is not None:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+        elif s is not None:
+            threading.Thread(target=s.shutdown, daemon=True).start()
 
     def _native_picker(mode: str) -> str:
         w = win_ref.get("win")
@@ -56,7 +74,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                 pass
         return ""
 
-    srv = create_server(port=args.port, lan_mode=False, desktop_mode=True, native_picker=_native_picker)
+    srv = create_server(
+        port=args.port,
+        lan_mode=False,
+        desktop_mode=True,
+        native_picker=_native_picker,
+        on_update_exit=_shutdown_for_update,
+    )
+    srv_ref["srv"] = srv
     actual_port = srv.server_address[1]
     url = f"http://127.0.0.1:{actual_port}/"
 
@@ -123,6 +148,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         edge = _find_edge_exe()
         if edge:
             proc = subprocess.Popen([edge, f"--app={url}"])
+            win_ref["proc"] = proc
             try:
                 proc.wait()
             except KeyboardInterrupt:

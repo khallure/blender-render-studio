@@ -53,10 +53,12 @@ try {
     }
 
     Write-Host "[5/5] Mengompilasi Windows Setup Installer via Inno Setup..."
-    & $Iscc (Join-Path $RepoRoot "installer\setup.iss")
+    $AppVersion = (& $PyExe -c "from render_studio import __version__; print(__version__)").Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $AppVersion) { throw "Gagal membaca versi aplikasi" }
+    & $Iscc "/DMyAppVersion=$AppVersion" (Join-Path $RepoRoot "installer\setup.iss")
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation gagal" }
 
-    $Installer = Get-ChildItem (Join-Path $RepoRoot "dist\installer\BlenderRenderStudio-Setup-*.exe") |
+    $Installer = Get-ChildItem (Join-Path $RepoRoot "dist\installer\BlenderRenderStudio-Setup-$AppVersion.exe") |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
     if (-not $Installer) { throw "File Setup.exe tidak ditemukan di dist\installer" }
