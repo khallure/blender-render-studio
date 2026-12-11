@@ -1,0 +1,864 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>__APP_TITLE__ v__VER__</title>
+  <link rel="icon" type="image/png" href="/ui/icon-64.png" />
+  <link rel="stylesheet" href="/ui/styles.css" />
+</head>
+<body>
+__ICONS_SPRITE__
+
+<!-- 8 Invisible Edge Resize Handles (Active only in native frameless desktop mode) -->
+<div class="resize-edge resize-n" onmousedown="startWindowResize('n')"></div>
+<div class="resize-edge resize-s" onmousedown="startWindowResize('s')"></div>
+<div class="resize-edge resize-e" onmousedown="startWindowResize('e')"></div>
+<div class="resize-edge resize-w" onmousedown="startWindowResize('w')"></div>
+<div class="resize-edge resize-nw" onmousedown="startWindowResize('nw')"></div>
+<div class="resize-edge resize-ne" onmousedown="startWindowResize('ne')"></div>
+<div class="resize-edge resize-sw" onmousedown="startWindowResize('sw')"></div>
+<div class="resize-edge resize-se" onmousedown="startWindowResize('se')"></div>
+
+<!-- Crisp Swiss Workbench Startup Splash -->
+<div id="startupSplash" class="splash-backdrop" aria-hidden="true">
+  <div class="splash-card">
+    <div class="splash-head">
+      <img src="/ui/icon-256.png" width="40" height="40" alt="rak-render" class="splash-logo" />
+      <div class="splash-brand-wrap">
+        <div class="splash-brand">rak-render</div>
+        <div class="splash-ver mono">v__VER__</div>
+      </div>
+    </div>
+    <div class="splash-track" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+      <div id="splashBarFill" class="splash-fill"></div>
+    </div>
+    <div class="splash-meta">
+      <span id="splashMsg" class="splash-msg">Loading workbench...</span>
+      <span id="splashPct" class="splash-pct mono num">18%</span>
+    </div>
+  </div>
+</div>
+
+<!-- Off-canvas Mobile/Compact Sidebar Backdrop -->
+<div id="wbSidebarBackdrop" class="sidebar-backdrop hidden" onclick="toggleMobileSidebar(false)"></div>
+
+<div class="wb-shell">
+  <!-- LEFT PERSISTENT CONTROL WORKBENCH SIDEBAR (260px) -->
+  <aside id="wbSidebar" class="wb-sidebar" aria-label="Render Controls">
+    <div class="sb-header" onmousedown="windowStartDrag(event)" ondblclick="windowToggleMaximize(event)">
+      <div class="sb-brand">
+        <img src="/ui/icon-64.png" width="26" height="26" alt="rak-render" class="brand-logo" />
+        <span class="brand-name">rak-render</span>
+      </div>
+      <span class="ver-pill mono">v__VER__</span>
+    </div>
+
+    <div class="sb-scroll">
+      <!-- Render Target Section -->
+      <section class="sb-section">
+        <div class="sb-section-label">RENDER TARGET</div>
+
+        <div class="target-switch" role="tablist" aria-label="Execution Target">
+          <button id="tabLocal" type="button" class="target-tab active" role="tab" aria-selected="true" onclick="setExecutionMode('local')">Local PC</button>
+          <button id="tabColab" type="button" class="target-tab" role="tab" aria-selected="false" onclick="setExecutionMode('colab')">Colab GPU</button>
+        </div>
+
+        <div id="localTargetBody" class="sb-target-body">
+          <div class="blender-row">
+            <select id="blenderSelect" class="field-select sb-select" onchange="onDefaultBlenderChange()" aria-label="Select Blender version"></select>
+            <button type="button" class="btn btn-icon-sq" onclick="addCustomBlender()" title="Add custom blender.exe" aria-label="Add custom Blender">
+              <svg class="ic ic-xs"><use href="#ic-plus"/></svg>
+            </button>
+            <button type="button" class="btn btn-icon-sq" onclick="editSelectedBlender()" title="Replace or verify selected Blender executable" aria-label="Edit selected Blender">
+              <svg class="ic ic-xs"><use href="#ic-edit"/></svg>
+            </button>
+            <button type="button" class="btn-icon sb-remove-btn" onclick="removeSelectedBlender()" title="Remove custom Blender entry" aria-label="Remove Blender entry">
+              <svg class="ic ic-xs"><use href="#ic-trash"/></svg>
+            </button>
+          </div>
+
+          <button id="btnAddonStatus" type="button" class="addon-status-pill" onclick="installBlenderAddon()" title="Install rak-render Bridge add-on into Blender">
+            <span class="dot" id="addonDot"></span>
+            <span id="addonLabel">Checking Blender Add-on...</span>
+          </button>
+          <div id="blenderHintText" class="sb-hint">Auto-matches each .blend file safely.</div>
+        </div>
+
+        <div id="colabTargetBody" class="sb-target-body hidden">
+          <div class="blender-row">
+            <select id="bridgeRootSelect" class="field-select sb-select" aria-label="Google Drive Sync Root"></select>
+            <button type="button" class="btn btn-xs" onclick="pickBridgeFolder()" title="Browse Google Drive Desktop folder">Browse</button>
+          </div>
+          <div class="colab-action-row">
+            <button id="btnEnableBridge" type="button" class="btn btn-xs" onclick="saveBridgeConfig()" title="Activate Auto-Bridge folder">Enable Bridge</button>
+            <a id="colabExtLink" class="btn btn-xs" href="__COLAB_URL__" target="_blank" rel="noopener" title="Open Google Colab GPU Notebook">
+              <span>Colab</span>
+              <svg class="ic ic-xs"><use href="#ic-external"/></svg>
+            </a>
+          </div>
+          <label class="switch-label sb-bridge-check">
+            <span class="switch">
+              <input id="bridgeAutoMirror" type="checkbox" checked onchange="saveBridgeSettingsToggle()" />
+              <span class="switch-track"></span>
+            </span>
+            <span>Auto-move output (no duplicates)</span>
+          </label>
+          <div id="bridgeStatusText" class="sb-hint mono">Checking Drive...</div>
+        </div>
+      </section>
+
+      <div class="sb-divider"></div>
+
+      <!-- Automation & Remote Section -->
+      <section class="sb-section">
+        <div class="sb-section-label">AUTOMATION &amp; REMOTE</div>
+
+        <div class="kv-row" id="lanSidebarRow">
+          <span class="kv-key">LAN Dashboard</span>
+          <button id="btnLanHeader" type="button" class="kv-trigger" onclick="openModal('modalLan')" title="LAN Web Dashboard & QR Code">
+            <span id="lanStatusDot" class="dot hidden"></span>
+            <span id="lanSidebarValue">Off</span>
+            <svg class="ic ic-xs"><use href="#ic-qr"/></svg>
+          </button>
+        </div>
+
+        <div class="kv-row">
+          <span class="kv-key">Telegram Bot</span>
+          <button id="btnTelegramHeader" type="button" class="kv-trigger" onclick="openModal('modalTelegram')" title="Telegram Bot & Discord Remote">
+            <span id="tgStatusDot" class="dot hidden"></span>
+            <span id="tgSidebarValue">Configure</span>
+          </button>
+        </div>
+
+        <div class="kv-row">
+          <label class="kv-key" for="postActionSelect">After rendering</label>
+          <select id="postActionSelect" class="field-select kv-select" onchange="saveQuickFooterPref()" aria-label="Post-render action">
+            <option value="none">None</option>
+            <option value="sleep">Sleep PC</option>
+            <option value="hibernate">Hibernate PC</option>
+            <option value="shutdown">Shutdown PC</option>
+          </select>
+        </div>
+
+        <div class="kv-row">
+          <span class="kv-key">Schedule start</span>
+          <button id="btnScheduleFooter" type="button" class="btn btn-xs sched-btn" onclick="openModal('modalSchedule')" title="Schedule automatic render start">
+            <span id="scheduleBadgeText">Immediate</span>
+          </button>
+        </div>
+
+        <div class="kv-row">
+          <label class="kv-key" for="chkSoundAlerts">Sound &amp; Alerts</label>
+          <label class="switch">
+            <input id="chkSoundAlerts" type="checkbox" checked onchange="saveQuickFooterPref()" />
+            <span class="switch-track"></span>
+          </label>
+        </div>
+      </section>
+    </div>
+
+    <!-- Pinned Bottom Dispatch Dock -->
+    <div class="sb-dispatch">
+      <div class="dispatch-meta">
+        <span class="dispatch-counts num"><strong id="statJobs">0</strong> active jobs &middot; <strong id="statFrames">0</strong> frames</span>
+        <span id="statePill" class="pill-badge mono hidden">IDLE</span>
+      </div>
+
+      <button id="btnPrimaryStart" type="button" class="btn btn-primary btn-dispatch" onclick="runPrimaryAction()">
+        <svg id="primaryStartIcon" class="ic ic-sm"><use href="#ic-play"/></svg>
+        <span id="primaryStartText">Start Render</span>
+      </button>
+
+      <div id="runningControls" class="running-row hidden">
+        <button id="btnPauseResume" type="button" class="btn btn-warn" onclick="togglePauseResume()">
+          <svg class="ic ic-sm"><use href="#ic-pause"/></svg>
+          <span>Pause</span>
+        </button>
+        <button type="button" class="btn btn-danger" onclick="stopRender()">
+          <svg class="ic ic-sm"><use href="#ic-stop"/></svg>
+          <span>Stop</span>
+        </button>
+      </div>
+
+      <div class="sb-hw mono num">
+        <span id="hwCpu">CPU --%</span>
+        <span>&middot;</span>
+        <span id="hwRam">RAM --</span>
+        <span>&middot;</span>
+        <span id="hwGpu">GPU --</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- RIGHT MAIN QUEUE STAGE -->
+  <div class="wb-main">
+    <!-- Frameless Top Bar (48px) -->
+    <header class="wb-topbar" onmousedown="windowStartDrag(event)" ondblclick="windowToggleMaximize(event)">
+      <div class="topbar-left" onmousedown="event.stopPropagation()">
+        <button id="btnSidebarToggle" type="button" class="btn-icon mobile-menu-btn" onclick="toggleMobileSidebar()" title="Toggle controls sidebar" aria-label="Toggle controls sidebar">
+          <svg class="ic"><use href="#ic-menu"/></svg>
+        </button>
+
+        <input id="queueNameInput" class="queue-title-input" type="text" value="New Queue" aria-label="Queue Name" title="Click to rename active queue" />
+
+        <div class="topbar-file-btns">
+          <button type="button" class="btn-icon" onclick="loadQueueFile()" title="Open Queue (.json / .txt)" aria-label="Open Queue">
+            <svg class="ic ic-sm"><use href="#ic-folder-open"/></svg>
+          </button>
+          <button type="button" class="btn-icon" onclick="saveQueueFile()" title="Save Queue (.json)" aria-label="Save Queue">
+            <svg class="ic ic-sm"><use href="#ic-save"/></svg>
+          </button>
+        </div>
+
+        __LAN_PILL__
+        <button id="lanUrlPill" type="button" class="lan-url-pill mono hidden" onclick="openModal('modalLan')" title="Open LAN QR Code & PIN"></button>
+      </div>
+
+      <div class="topbar-right" onmousedown="event.stopPropagation()">
+        <div class="theme-seg" role="group" aria-label="Color Theme">
+          <button id="btnThemeLight" type="button" class="theme-seg-btn active" onclick="setTheme('light')" title="Light Mode" aria-label="Light Mode">
+            <svg class="ic ic-sm"><use href="#ic-sun"/></svg>
+          </button>
+          <button id="btnThemeDark" type="button" class="theme-seg-btn" onclick="setTheme('dark')" title="Dark Mode" aria-label="Dark Mode">
+            <svg class="ic ic-sm"><use href="#ic-moon"/></svg>
+          </button>
+        </div>
+
+        <button type="button" class="btn-icon" onclick="openHistoryModal()" title="Render History" aria-label="Render History">
+          <svg class="ic ic-sm"><use href="#ic-history"/></svg>
+        </button>
+        <button type="button" class="btn-icon" onclick="openModal('modalReleaseNotes')" title="Release Notes" aria-label="Release Notes">
+          <svg class="ic ic-sm"><use href="#ic-info"/></svg>
+        </button>
+        <button type="button" class="btn-icon" onclick="openModal('modalSettings')" title="Settings, Python Scripts & Exports" aria-label="Settings">
+          <svg class="ic ic-sm"><use href="#ic-settings"/></svg>
+        </button>
+
+        <div class="win-controls" aria-label="Window controls">
+          <button type="button" class="win-btn" onclick="windowMinimize()" title="Minimize" aria-label="Minimize">
+            <svg class="ic ic-sm"><use href="#ic-win-min"/></svg>
+          </button>
+          <button id="btnWinMax" type="button" class="win-btn" onclick="windowToggleMaximize()" title="Maximize" aria-label="Maximize">
+            <svg id="winMaxIcon" class="ic ic-sm"><use href="#ic-win-max"/></svg>
+          </button>
+          <button type="button" class="win-btn win-close" onclick="windowClose()" title="Close window" aria-label="Close window">
+            <svg class="ic ic-sm"><use href="#ic-win-close"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Update Notification Strip (shown only when newer GitHub release exists) -->
+    <div id="updateBanner" class="update-banner hidden" role="status">
+      <div class="update-banner-main">
+        <svg class="ic ic-sm"><use href="#ic-download"/></svg>
+        <span id="updateBannerText">A new version of rak-render is available.</span>
+      </div>
+      <div class="control-row">
+        <button id="btnUpdateNow" type="button" class="btn btn-primary btn-sm" onclick="applyAppUpdate()">Update Now</button>
+        <button type="button" class="btn btn-sm" onclick="openModal('modalReleaseNotes')">Release Notes</button>
+        <button type="button" class="btn-icon" onclick="hideEl('updateBanner')" aria-label="Hide update notification">
+          <svg class="ic ic-sm"><use href="#ic-x"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Clean Stage Action Bar -->
+    <div class="wb-actions">
+      <label class="search-field" aria-label="Search shots">
+        <svg class="ic ic-sm"><use href="#ic-search"/></svg>
+        <input id="searchJobs" type="search" placeholder="Search shots..." oninput="renderQueue()" />
+      </label>
+
+      <div class="stage-cta-group">
+        <button type="button" class="btn btn-stage" onclick="addLocalBlendJob()">
+          <svg class="ic ic-xs"><use href="#ic-plus"/></svg>
+          <span>Add .blend</span>
+        </button>
+        <button type="button" class="btn btn-stage" onclick="importBlendFolder()">
+          <svg class="ic ic-xs"><use href="#ic-folder-open"/></svg>
+          <span>Import Folder</span>
+        </button>
+        <button type="button" class="btn btn-stage" onclick="addEmptyOrDriveJob()">
+          <svg class="ic ic-xs"><use href="#ic-cloud"/></svg>
+          <span>Drive Link</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Scrollable Shot Queue Stage -->
+    <main id="queueStage" class="queue-stage is-empty" ondragover="onStageDragOver(event)" ondragleave="onStageDragLeave(event)" ondrop="onStageDrop(event)">
+      <div id="emptyDropzone" class="dropzone-empty">
+        <div class="dropzone-badge">
+          <svg class="dropzone-icon"><use href="#ic-film"/></svg>
+        </div>
+        <div class="dropzone-title">Drop your &ldquo;.blend&rdquo; files here to build a queue</div>
+        <div class="dropzone-sub">Scenes, cameras, frame ranges, and render engines are auto-inspected for both Local PC and Colab GPU.</div>
+        <div class="dropzone-cta-row">
+          <button type="button" class="btn btn-primary btn-sm" onclick="addLocalBlendJob()">Browse .blend</button>
+          <button type="button" class="btn btn-sm" onclick="importBlendFolder()">Import folder</button>
+          <button type="button" class="btn btn-sm" onclick="addEmptyOrDriveJob()">Google Drive link</button>
+        </div>
+      </div>
+
+      <div id="emptySearchState" class="dropzone-empty hidden">
+        <div class="dropzone-title">No shots match &ldquo;<span id="emptySearchQuery"></span>&rdquo;</div>
+        <div class="dropzone-sub">Try another shot name, scene, or camera keyword, or clear the search filter.</div>
+        <div class="dropzone-cta-row">
+          <button type="button" class="btn btn-sm" onclick="clearJobSearch()">Clear Search</button>
+        </div>
+      </div>
+
+      <div id="jobList" class="job-list hidden"></div>
+    </main>
+
+    <!-- Docked Bottom Console Bar -->
+    <footer class="wb-console-bar">
+      <div class="console-left" onclick="openConsolePreviewModal()" title="Click to inspect console output and live frames">
+        <span class="console-badge mono">CONSOLE</span>
+        <span id="outputTickerText" class="output-msg">Ready. Drop .blend files anywhere to queue.</span>
+        <span id="tickerProgressPill" class="pill-badge mono num hidden">0/0</span>
+      </div>
+      <div class="console-right">
+        <button id="btnUpdateHeader" type="button" class="btn btn-sm" onclick="checkAppUpdates(false)">Check for Updates</button>
+        <button id="btnOpenConsole" type="button" class="btn btn-sm" onclick="openConsolePreviewModal()">Open Preview &amp; Logs</button>
+      </div>
+    </footer>
+  </div>
+</div>
+
+<!-- Off-screen Accessible File Inputs -->
+<input id="hiddenQueueFileInput" type="file" accept=".json,.txt" class="sr-file-input" onchange="onQueueFileChosen(event)" />
+<input id="hiddenBackupFileInput" type="file" accept=".json" class="sr-file-input" onchange="onBackupFileChosen(event)" />
+
+<!-- ======================== MODAL: JOB DATA ======================== -->
+<div id="modalJobData" class="modal-backdrop hidden" onclick="onBackdropClick(event,'modalJobData')">
+  <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="jdTitle">
+    <div class="modal-head">
+      <div class="modal-title" id="jdTitle">
+        <svg class="ic"><use href="#ic-edit"/></svg>
+        <span>Job Data</span>
+      </div>
+      <div class="control-row" style="flex:1;justify-content:flex-end">
+        <input id="jdPythonScript" class="field-input mono" style="max-width:210px;padding:4px 8px;font-size:12px" placeholder="Optional .py script path..." title="Optional pre-render Python script" />
+        <button type="button" class="btn btn-sm" onclick="openJobInputFolder()" title="Open .blend parent folder" aria-label="Open .blend parent folder">
+          <svg class="ic ic-sm"><use href="#ic-folder-open"/></svg>
+        </button>
+        <button id="btnJdReload" type="button" class="btn btn-sm" onclick="reloadEditingJobInspection()">
+          <svg class="ic ic-sm"><use href="#ic-refresh"/></svg>
+          <span>Reload</span>
+        </button>
+        <button type="button" class="btn-icon" onclick="closeModal('modalJobData')" aria-label="Close Job Data">
+          <svg class="ic"><use href="#ic-x"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="modal-body">
+      <div class="jd-group">
+        <div class="jd-group-head">
+          <span class="jd-group-title">Input .blend file or Google Drive link</span>
+          <span id="jdInspectStatus" class="pill-badge mono">Ready</span>
+        </div>
+        <div class="jd-path-row">
+          <input id="jdInput" class="field-input" type="text" placeholder="C:\project\scene.blend or https://drive.google.com/file/d/..." />
+          <button type="button" class="btn btn-sm" onclick="pickPathInto('jdInput','file', true)">Browse</button>
+        </div>
+      </div>
+
+      <div class="jd-row-2">
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">Blender version (Local override)</span></div>
+          <select id="jdBlenderBin" class="field-select"></select>
+        </div>
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">Job name</span></div>
+          <input id="jdLabel" class="field-input" type="text" placeholder="Job name" />
+        </div>
+      </div>
+
+      <div class="jd-row-2">
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">Render engine</span></div>
+          <select id="jdEngine" class="field-select">
+            <option value="">Default (from preset / .blend)</option>
+            <option value="CYCLES">CYCLES</option>
+            <option value="BLENDER_EEVEE_NEXT">BLENDER_EEVEE_NEXT</option>
+            <option value="BLENDER_WORKBENCH">BLENDER_WORKBENCH</option>
+          </select>
+        </div>
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">Scene</span></div>
+          <select id="jdScene" class="field-select" onchange="onJdSceneChange()"></select>
+        </div>
+      </div>
+
+      <div class="jd-row-2">
+        <div class="jd-group">
+          <div class="jd-group-head">
+            <span class="jd-group-title">Render specific View Layer</span>
+            <label class="switch">
+              <input id="jdUseViewLayer" type="checkbox" onchange="onJdToggleViewLayer()" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <select id="jdViewLayer" class="field-select" disabled></select>
+        </div>
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">Camera &amp; Multi-Cam Mode</span></div>
+          <select id="jdCameraSelect" class="field-select"></select>
+        </div>
+      </div>
+
+      <div class="jd-group">
+        <div class="jd-group-head"><span class="jd-group-title">Frame range</span></div>
+        <div class="jd-row-3">
+          <div>
+            <span class="jd-sublabel">Start</span>
+            <input id="jdFrameStart" class="field-input mono num" type="number" style="width:100%" placeholder="Auto" />
+          </div>
+          <div>
+            <span class="jd-sublabel">End</span>
+            <input id="jdFrameEnd" class="field-input mono num" type="number" style="width:100%" placeholder="Auto" />
+          </div>
+          <div>
+            <span class="jd-sublabel">Step</span>
+            <input id="jdFrameStep" class="field-input mono num" type="number" min="1" style="width:100%" value="1" />
+          </div>
+        </div>
+      </div>
+
+      <div class="jd-group">
+        <div class="jd-group-head"><span class="jd-group-title">Resolution and scale</span></div>
+        <div class="jd-row-3">
+          <div>
+            <span class="jd-sublabel">Width (px)</span>
+            <input id="jdResX" class="field-input mono num" type="number" min="16" style="width:100%" placeholder="Scene default" />
+          </div>
+          <div>
+            <span class="jd-sublabel">Height (px)</span>
+            <input id="jdResY" class="field-input mono num" type="number" min="16" style="width:100%" placeholder="Scene default" />
+          </div>
+          <div>
+            <span class="jd-sublabel">Scale (%)</span>
+            <input id="jdResScale" class="field-input mono num" type="number" min="10" max="200" style="width:100%" placeholder="100" />
+          </div>
+        </div>
+      </div>
+
+      <div class="jd-row-2">
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">Quality Preset</span></div>
+          <select id="jdPreset" class="field-select">
+            <option value="opsi_a_studio">Studio 16-bit (128 samp, AgX)</option>
+            <option value="draft_fast">Fast Draft (48 samp, 8-bit)</option>
+            <option value="ultra_final">Ultra Final (256 samp, 16-bit)</option>
+            <option value="preserve_blend">Use .blend File Settings</option>
+          </select>
+        </div>
+        <div class="jd-group">
+          <div class="jd-group-head">
+            <span class="jd-group-title">Override render samples</span>
+            <label class="switch">
+              <input id="jdUseSamples" type="checkbox" onchange="onJdToggleSamples()" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <input id="jdSamples" class="field-input mono num" type="number" min="1" placeholder="128" disabled />
+        </div>
+      </div>
+
+      <div class="jd-group">
+        <div class="jd-group-head">
+          <span class="jd-group-title">Output path (Single clean folder: frames/ &amp; videos/ only)</span>
+        </div>
+        <div class="jd-path-row">
+          <input id="jdOutput" class="field-input" type="text" placeholder="C:\Output\MyRender, G:\My Drive\out, or Drive folder URL" />
+          <button type="button" class="btn btn-sm" onclick="pickPathInto('jdOutput','folder', false)" aria-label="Browse output folder">
+            <svg class="ic ic-sm"><use href="#ic-folder-open"/></svg>
+            <span>Folder</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="jd-row-3">
+        <div class="jd-group">
+          <div class="jd-group-head">
+            <span class="jd-group-title">Safety Guard</span>
+            <label class="switch"><input id="jdGuardEnabled" type="checkbox" checked /><span class="switch-track"></span></label>
+          </div>
+          <span class="jd-helper">Audit, black check &amp; adaptive timeout</span>
+        </div>
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">Auto-Retries &amp; On Error</span></div>
+          <div class="control-row">
+            <input id="jdRetries" class="field-input mono num" type="number" min="0" max="10" value="2" style="width:62px" />
+            <select id="jdOnError" class="field-select" style="flex:1">
+              <option value="skip">Skip &amp; Continue</option>
+              <option value="stop">Stop Queue</option>
+            </select>
+          </div>
+        </div>
+        <div class="jd-group">
+          <div class="jd-group-head">
+            <span class="jd-group-title">Allow CPU Fallback</span>
+            <label class="switch"><input id="jdAllowCpu" type="checkbox" /><span class="switch-track"></span></label>
+          </div>
+          <span class="jd-helper">Use CPU if PC lacks Cycles GPU</span>
+        </div>
+      </div>
+
+      <div id="jdSceneReadout" class="jd-group">
+        <div class="jd-group-head"><span class="jd-group-title">Scene data (Inspected)</span></div>
+        <div id="jdSceneMetaText" class="mono jd-helper">Drop or reload a local .blend to read format, FPS &amp; compositor info.</div>
+      </div>
+    </div>
+
+    <div class="modal-foot">
+      <span id="jdWarnSummary" class="warn-summary"></span>
+      <div class="control-row">
+        <button type="button" class="btn" onclick="closeModal('modalJobData')">Close</button>
+        <button type="button" class="btn btn-primary" onclick="saveJobDataModal()">Save Job</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================== MODAL: CONSOLE & RENDER PREVIEW ======================== -->
+<div id="modalConsole" class="modal-backdrop hidden" onclick="onBackdropClick(event,'modalConsole')">
+  <div class="modal-dialog wide" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title">
+        <svg class="ic"><use href="#ic-terminal"/></svg>
+        <span>Console Output &amp; Live Render Preview</span>
+      </div>
+      <div class="control-row">
+        <select id="previewFrameSelect" class="field-select" style="max-width:260px" onchange="onSelectPreviewFrame()" aria-label="Select rendered preview frame">
+          <option value="">Latest active preview frame</option>
+        </select>
+        <button type="button" class="btn btn-sm" onclick="refreshPreviewFrames()" title="Refresh rendered frames" aria-label="Refresh rendered frames">
+          <svg class="ic ic-sm"><use href="#ic-refresh"/></svg>
+        </button>
+        <a class="btn btn-sm" href="/api/logs.txt" download="rak_render_log.txt">Export .TXT</a>
+        <button type="button" class="btn-icon" onclick="closeModal('modalConsole')" aria-label="Close Console">
+          <svg class="ic"><use href="#ic-x"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div class="console-preview-grid">
+        <div>
+          <div id="consoleLogBox" class="log-terminal">(No log entries yet)</div>
+        </div>
+        <div class="preview-col">
+          <div class="preview-stage">
+            <img id="previewImg" src="/ui/icon-256.png" alt="Latest rendered frame preview" class="hidden" />
+            <span id="previewEmptyText" class="jd-helper">No preview frame rendered yet.</span>
+          </div>
+          <div id="previewMetaText" class="mono jd-helper preview-meta">-</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================== MODAL: LAN REMOTE + QR CODE ======================== -->
+<div id="modalLan" class="modal-backdrop hidden" onclick="onBackdropClick(event,'modalLan')">
+  <div class="modal-dialog narrow" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title">
+        <svg class="ic"><use href="#ic-lan"/></svg>
+        <span>LAN Remote Web Dashboard</span>
+      </div>
+      <button type="button" class="btn-icon" onclick="closeModal('modalLan')" aria-label="Close LAN modal">
+        <svg class="ic"><use href="#ic-x"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="jd-group">
+        <div class="jd-group-head">
+          <span>Enable Wi-Fi / LAN Web Dashboard</span>
+          <label class="switch">
+            <input id="lanEnabledSwitch" type="checkbox" onchange="toggleLanFromModal()" />
+            <span class="switch-track"></span>
+          </label>
+        </div>
+        <label class="switch-label" style="margin-top:4px">
+          <span class="switch">
+            <input id="lanReadOnlySwitch" type="checkbox" onchange="toggleLanFromModal()" />
+            <span class="switch-track"></span>
+          </span>
+          <span>View-Only Mode (block queue/stop edits from remote devices)</span>
+        </label>
+      </div>
+
+      <div id="lanActiveBox" class="qr-wrap hidden">
+        <div id="lanQrBox" class="lan-qr-card"></div>
+        <div class="mono lan-url-text" id="lanUrlText"></div>
+        <div class="control-row">
+          <span class="pill-badge mono">PIN: <strong id="lanPinText">----</strong></span>
+          <button type="button" class="btn btn-sm" onclick="copyLanUrl()">
+            <svg class="ic ic-sm"><use href="#ic-copy"/></svg>
+            <span>Copy URL</span>
+          </button>
+        </div>
+        <span class="jd-helper" style="text-align:center">Scan QR code from any phone or tablet on the same Wi-Fi network.</span>
+      </div>
+
+      <div id="lanInactiveNote" class="jd-helper" style="padding:4px 2px">
+        Turn on the switch above to generate a live LAN URL, 4-digit PIN, and QR Code without restarting the app.
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================== MODAL: TELEGRAM & DISCORD ======================== -->
+<div id="modalTelegram" class="modal-backdrop hidden" onclick="onBackdropClick(event,'modalTelegram')">
+  <div class="modal-dialog" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title">
+        <svg class="ic"><use href="#ic-telegram"/></svg>
+        <span>Telegram Bot &amp; Discord Remote</span>
+      </div>
+      <button type="button" class="btn-icon" onclick="closeModal('modalTelegram')" aria-label="Close Telegram modal">
+        <svg class="ic"><use href="#ic-x"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="jd-group">
+        <div class="jd-group-head"><span class="jd-group-title">Telegram Bot Token (from @BotFather)</span></div>
+        <input id="tgTokenInput" class="field-input mono" type="password" placeholder="123456:ABC-DEF..." />
+      </div>
+
+      <div class="jd-row-2">
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">Authorized Chat ID</span></div>
+          <input id="tgChatIdInput" class="field-input mono" type="text" placeholder="Auto-filled via PIN or paste ID" />
+        </div>
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">1-Time PIN Pairing (No manual ID needed)</span></div>
+          <div class="control-row">
+            <button type="button" class="btn btn-primary btn-sm" onclick="generateTelegramPin()">Generate 6-Digit PIN</button>
+            <span id="tgPairPinBadge" class="pin-code-box hidden">------</span>
+          </div>
+          <span id="tgPairHint" class="jd-helper">Send /pair PIN to your bot on Telegram. Bot runs 24/7 while app is open.</span>
+        </div>
+      </div>
+
+      <div class="jd-group">
+        <div class="jd-group-head"><span class="jd-group-title">Discord Webhook URL (Optional)</span></div>
+        <input id="dcWebhookInput" class="field-input mono" type="text" placeholder="https://discord.com/api/webhooks/..." />
+      </div>
+
+      <div class="jd-group">
+        <div class="jd-group-head"><span class="jd-group-title">Supported Telegram Bot Commands</span></div>
+        <div class="mono jd-helper" style="line-height:1.6">
+          /status &middot; /start &middot; /pause &middot; /resume &middot; /stop &middot; /screenshot &middot; /action sleep|shutdown|none &middot; /commands
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn" onclick="testNotifier()">Send Test Message</button>
+      <div class="control-row">
+        <button type="button" class="btn" onclick="closeModal('modalTelegram')">Close</button>
+        <button type="button" class="btn btn-primary" onclick="saveNotifierSettings()">Save &amp; Connect Now</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================== MODAL: SCHEDULE RENDER ======================== -->
+<div id="modalSchedule" class="modal-backdrop hidden" onclick="onBackdropClick(event,'modalSchedule')">
+  <div class="modal-dialog narrow" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title">
+        <svg class="ic"><use href="#ic-clock"/></svg>
+        <span>Schedule Render</span>
+      </div>
+      <button type="button" class="btn-icon" onclick="closeModal('modalSchedule')" aria-label="Close Schedule modal">
+        <svg class="ic"><use href="#ic-x"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="jd-group">
+        <div class="jd-group-head"><span class="jd-group-title">Schedule mode</span></div>
+        <select id="schedMode" class="field-select" onchange="onSchedModeChange()">
+          <option value="delay">Start after countdown (minutes)</option>
+          <option value="time">Start at clock time (HH:MM today/tomorrow)</option>
+        </select>
+      </div>
+      <div id="schedDelayWrap" class="jd-group">
+        <div class="jd-group-head"><span class="jd-group-title">Delay (minutes from now)</span></div>
+        <input id="schedMinutes" class="field-input mono num" type="number" min="1" max="1440" value="30" />
+      </div>
+      <div id="schedTimeWrap" class="jd-group hidden">
+        <div class="jd-group-head"><span class="jd-group-title">Target local time (24h HH:MM)</span></div>
+        <input id="schedTime" class="field-input mono" type="time" value="23:30" />
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-danger btn-sm" onclick="cancelSchedule()">Clear Schedule</button>
+      <div class="control-row">
+        <button type="button" class="btn" onclick="closeModal('modalSchedule')">Close</button>
+        <button type="button" class="btn btn-primary" onclick="applySchedule()">Arm Schedule</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================== MODAL: SETTINGS, PYTHON, BACKUP & EXPORT ======================== -->
+<div id="modalSettings" class="modal-backdrop hidden" onclick="onBackdropClick(event,'modalSettings')">
+  <div class="modal-dialog" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title">
+        <svg class="ic"><use href="#ic-settings"/></svg>
+        <span>Settings, Backups &amp; Export</span>
+      </div>
+      <div class="target-switch">
+        <button id="stabGeneral" type="button" class="target-tab active" onclick="selectSettingsTab('general')">General &amp; Backups</button>
+        <button id="stabPython" type="button" class="target-tab" onclick="selectSettingsTab('python')">Python Docs</button>
+        <button id="stabExport" type="button" class="target-tab" onclick="selectSettingsTab('export')">Scripts &amp; .ipynb</button>
+      </div>
+    </div>
+
+    <div class="modal-body">
+      <div id="spaneGeneral" class="settings-pane">
+        <div class="jd-group">
+          <div class="jd-group-head">
+            <span class="jd-group-title">Desktop Notifications</span>
+            <label class="switch">
+              <input id="chkNotifications" type="checkbox" checked onchange="saveQuickFooterPref()" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <span class="jd-helper">Show OS desktop alerts when a local render queue finishes or stops on error.</span>
+        </div>
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">Settings Backup (Portable between PCs &amp; Upgrades)</span></div>
+          <div class="control-row">
+            <a class="btn btn-sm" href="/api/settings/export" download="rak_render_backup.json">Export Settings Backup (.json)</a>
+            <button type="button" class="btn btn-sm" onclick="triggerImportBackup()">Import Settings Backup (.json)</button>
+          </div>
+        </div>
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">Desktop Window &amp; Add-on</span></div>
+          <div class="control-row">
+            <button type="button" class="btn btn-sm" onclick="resetWindowSize()">Reset Window Size (1120&times;660)</button>
+            <button type="button" class="btn btn-sm" onclick="installBlenderAddon()">Reinstall Blender Bridge Add-on</button>
+            <button type="button" class="btn btn-sm" onclick="runDoctorReport()">Run System Doctor</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="spanePython" class="settings-pane hidden">
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">Global Pre-Render Python Script (.py)</span></div>
+          <div class="jd-path-row">
+            <input id="globalPyScript" class="field-input" type="text" placeholder="Optional global script applied when Job script is blank" />
+            <button type="button" class="btn btn-sm" onclick="saveGlobalPythonScript()">Save Script</button>
+          </div>
+        </div>
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">Arguments &amp; Environment Reference (Safe Execution Inside Blender bpy)</span></div>
+          <div class="mono jd-helper" style="line-height:1.55">
+            RAK_RENDER_JOB_LABEL &mdash; active job name<br/>
+            RAK_RENDER_SCENE &mdash; active Blender scene name<br/>
+            RAK_RENDER_OUT_DIR &mdash; local staging directory for frame output<br/>
+            RAK_RENDER_UNIT &mdash; camera / timeline unit identifier<br/>
+            Script runs inside Blender headless context (import bpy works directly). Only run scripts from sources you trust.
+          </div>
+        </div>
+      </div>
+
+      <div id="spaneExport" class="settings-pane hidden">
+        <div class="jd-group">
+          <div class="jd-group-head"><span class="jd-group-title">Export Standalone CLI Queue Scripts &amp; Colab Notebook</span></div>
+          <div class="control-row">
+            <button type="button" class="btn btn-sm" onclick="exportBatchScript('bat')">Export .BAT (Windows)</button>
+            <button type="button" class="btn btn-sm" onclick="exportBatchScript('sh')">Export .SH (Linux/macOS)</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="downloadPrefilledNotebook()">Download .ipynb (Prefilled Colab)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-foot">
+      <span class="jd-helper">Settings are stored atomically at ~/.blender-render-studio</span>
+      <button type="button" class="btn" onclick="closeModal('modalSettings')">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======================== MODAL: RELEASE NOTES ======================== -->
+<div id="modalReleaseNotes" class="modal-backdrop hidden" onclick="onBackdropClick(event,'modalReleaseNotes')">
+  <div class="modal-dialog" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title">
+        <svg class="ic"><use href="#ic-info"/></svg>
+        <span>Release Notes &mdash; rak-render</span>
+      </div>
+      <button type="button" class="btn-icon" onclick="closeModal('modalReleaseNotes')" aria-label="Close Release Notes">
+        <svg class="ic"><use href="#ic-x"/></svg>
+      </button>
+    </div>
+    <div id="releaseNotesBody" class="modal-body">Loading release notes...</div>
+    <div class="modal-foot">
+      <span class="mono jd-helper">Installed version: v__VER__</span>
+      <div class="control-row">
+        <button type="button" class="btn btn-sm" onclick="checkAppUpdates(false)">Check for Updates</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="closeModal('modalReleaseNotes')">Close</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================== MODAL: HISTORY & DIALOGS ======================== -->
+<div id="modalHistory" class="modal-backdrop hidden" onclick="onBackdropClick(event,'modalHistory')">
+  <div class="modal-dialog" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title">
+        <svg class="ic"><use href="#ic-history"/></svg>
+        <span>Render History</span>
+      </div>
+      <button type="button" class="btn-icon" onclick="closeModal('modalHistory')" aria-label="Close History">
+        <svg class="ic"><use href="#ic-x"/></svg>
+      </button>
+    </div>
+    <div id="historyBody" class="modal-body">Loading...</div>
+  </div>
+</div>
+
+<div id="modalAddonSuccess" class="modal-backdrop hidden" onclick="onBackdropClick(event,'modalAddonSuccess')">
+  <div class="modal-dialog narrow" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title ok-title">
+        <svg class="ic"><use href="#ic-check"/></svg>
+        <span>Add-on Installed — Restart Blender</span>
+      </div>
+      <button type="button" class="btn-icon" onclick="closeModal('modalAddonSuccess')" aria-label="Close Add-on Dialog">
+        <svg class="ic"><use href="#ic-x"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p id="addonSuccessMsg" class="jd-helper" style="margin:0;line-height:1.5"></p>
+      <div class="jd-group">
+        <div class="mono jd-helper" style="line-height:1.6">
+          1. Restart any open Blender instances.<br/>
+          2. Open <strong>Edit &rarr; Preferences &rarr; Add-ons</strong> and search for <strong>rak-render</strong>.<br/>
+          3. Find the panel in <strong>Properties &rarr; Render &rarr; rak-render</strong>.
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span></span>
+      <button type="button" class="btn btn-primary" onclick="closeModal('modalAddonSuccess')">Close</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden" role="status"></div>
+
+<script src="/ui/app.js"></script>
+</body>
+</html>

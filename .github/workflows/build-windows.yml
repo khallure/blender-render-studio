@@ -1,0 +1,57 @@
+name: Build Windows Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Run unit tests
+        run: python -m unittest tests/test_config_and_parser.py tests/test_notebook_and_ui.py tests/test_v3_desktop_and_bridge.py tests/test_updater.py tests/test_v4_studio_features.py tests/test_v411_desktop_fixes.py -v
+
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build Windows Desktop App & Installer
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts/build_windows_installer.ps1
+
+      - name: Smoke-test frozen executable
+        shell: pwsh
+        run: |
+          python -c "import subprocess, sys; r = subprocess.run([r'dist\RakRender\RakRender.exe', '--check-startup', '--port', '0'], capture_output=True, text=True, check=True); print(r.stdout)"
+
+      - name: Upload Setup Installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RakRender-Windows-Installer
+          path: dist/installer/RakRender-Setup-*.exe
+
+      - name: Attach installer to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/installer/RakRender-Setup-*.exe
+          generate_release_notes: true
