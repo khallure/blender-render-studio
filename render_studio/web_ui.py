@@ -137,8 +137,8 @@ _RELEASE_NOTES_DATA: List[Dict[str, Any]] = [
                 "title": "Cleanup & Release Hygiene",
                 "tone": "",
                 "items": [
-                    "Cleaned release notes, internal test/worker labels, and Blender add-on/documentation version metadata to v5.0.1.",
-                    "Verified fresh Windows desktop installer package (RakRender-Setup-5.0.1.exe) and full test suite.",
+                    "Cleaned release notes, internal labels, unused font assets, and add-on/documentation version metadata to v5.0.1.",
+                    "Verified Windows desktop installer package (RakRender-Setup-5.0.1.exe) and full automated test suite.",
                 ],
             },
         ],
@@ -158,87 +158,12 @@ _RELEASE_NOTES_DATA: List[Dict[str, Any]] = [
                 ],
             },
             {
-                "title": "Cross-PC Desktop Reliability Fixes (v4.1.1 Included)",
+                "title": "Cross-PC Desktop Reliability & Safety Guards",
                 "tone": "warn",
                 "items": [
-                    "Fixed all Browse, Add .blend, Add Custom Blender, and Import Folder buttons on other Windows PCs via STA-dispatched WinForms dialogs, valid file filters, and a dedicated single-thread tkinter fallback.",
-                    "Enabled file saves & exports in desktop WebView2 (Save Queue, Export .TXT, Settings Backup, Export .BAT/.SH, Download Prefilled .ipynb) with delayed Blob cleanup.",
-                    "Fixed Color Tag palette popover click propagation, added .txt queue parsing, and isolated Microsoft Edge --app fallback (--user-data-dir) so the backend server stays running.",
-                ],
-            },
-        ],
-    },
-    {
-        "version": "4.1.1",
-        "latest": False,
-        "sections": [
-            {
-                "title": "Cross-PC Stability & Button Reliability Fixes",
-                "tone": "",
-                "items": [
-                    "Fixed all Browse, Add .blend, Add Custom Blender, and Import Folder buttons in the Windows desktop app (STA-dispatched native WinForms dialogs + valid Windows file filter + dedicated tkinter fallback).",
-                    "Enabled file saves & exports inside desktop WebView2 (Save Queue, Export .TXT, Settings Backup, Export .BAT/.SH, Download Prefilled .ipynb).",
-                    "Fixed Color Tag palette popover closing immediately upon click and added .txt queue file import support.",
-                    "Isolated Microsoft Edge fallback (--user-data-dir) so the local backend never shuts down prematurely if WebView2 falls back to Edge on another PC.",
-                ],
-            },
-        ],
-    },
-    {
-        "version": "4.1.0",
-        "latest": False,
-        "sections": [
-            {
-                "title": "Studio Matte Chassis Overhaul",
-                "tone": "",
-                "items": [
-                    "Native frameless 32px desktop titlebar with Windows 11 rounded corners, native Aero Snap dragging, 8-edge resize, and taskbar-safe maximize/restore.",
-                    "Inverted Depth matte slate chassis (#272C36 deck frame + #1B1E24 recessed queue well), self-hosted Barlow Condensed typography, and calibrated sky-blue (#61AFEF) + emerald (#4EC98B) accent discipline.",
-                    "Full capsule job rows with micro-icon metric dividers, unified top studio deck, docked OUTPUT ticker, and circular startup splash screen.",
-                    "New Glossy Ribbon emblem across desktop executable, Windows installer, splash screen, titlebar, and LAN web favicon.",
-                ],
-            },
-            {
-                "title": "Compact Window Fix",
-                "tone": "warn",
-                "items": [
-                    "Keeps 2-column Blender/Colab & Scene Information cards side-by-side down to 680px window width so the workspace stays single-screen next to Blender.",
-                ],
-            },
-        ],
-    },
-    {
-        "version": "4.0.0",
-        "latest": False,
-        "sections": [
-            {
-                "title": "New Features (rak-render Studio)",
-                "tone": "",
-                "items": [
-                    "Calm single-screen queue UI with Barlow & JetBrains Mono self-hosted typography, Light/Dark themes, and chunky R_ icon.",
-                    "Automatic .blend scene inspection on drop (Scenes, View Layers, Cameras, Frame Start/End/Step, Resolution, Engine, Blender version) + live Reload in Job Data modal.",
-                    "Unified Local PC <-> Google Colab GPU switch with zero-duplication output (frames/ & videos/ only).",
-                    "Live LAN Web Dashboard toggle with pure-SVG QR Code, 4-digit PIN, and View-Only permission mode.",
-                    "24/7 Telegram Bot with 1-time 6-digit PIN pairing (/pair), /start, /action, /screenshot, /pause, /resume, and /stop.",
-                    "Render Scheduler (delay countdown or clock time), Custom Python Pre-Render Scripts, Multi-Blender version selector, and portable Settings Backup (.json).",
-                ],
-            },
-            {
-                "title": "Queue & Telemetry Improvements",
-                "tone": "warn",
-                "items": [
-                    "Single-row draggable job pills with live search filter, color tags, expandable inline progress, and preview frame switcher.",
-                    "Real-time CPU % telemetry alongside RAM, GPU %, VRAM, and temperature.",
-                ],
-            },
-            {
-                "title": "Render Reliability & Safety Guards",
-                "tone": "err",
-                "items": [
-                    "Detects disabled Blender 5.2+ Main Output in audit and automatically re-enables use_file_output safely during render (zero silent empty sessions).",
-                    "Strict integer tuple comparison prevents false 'newer Blender version' warnings.",
-                    "Forces use_overwrite=True and use_placeholder=False inside Blender worker while using adaptive frame timeouts (avg x 3.0).",
-                    "Telegram bot polling hot-reloads immediately when saving or importing settings (no restart required).",
+                    "Native frameless desktop window with Glossy Ribbon emblem, STA-dispatched WinForms dialogs, WebView2 download support, .txt queue parsing, and isolated Edge --app fallback.",
+                    "Automatic .blend inspection on drop (Scenes, View Layers, Cameras, Frame Start/End/Step, Resolution, Engine, Blender version), LAN QR Dashboard with 4-digit PIN & View-Only mode, 24/7 Telegram Bot (/pair), Render Scheduler, and Custom Pre-Render Python scripts.",
+                    "Built-in Blender 5.2+ use_file_output guard, strict tuple version checks, use_overwrite=True/use_placeholder=False worker safety, and adaptive frame timeouts.",
                 ],
             },
         ],

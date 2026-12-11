@@ -48,7 +48,7 @@ def build_notebook(prefill: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     repo_branch = _py_str(p.get("REPO_BRANCH") or "main")
 
     cell0_md = [
-        "# rak-render v4.0 (1-Click Cloud GPU)\n",
+        "# rak-render v5 (1-Click Cloud GPU)\n",
         "\n",
         "Render your `.blend` files on Google Colab GPU without manual configuration or copy-pasting links.\n",
         "\n",
